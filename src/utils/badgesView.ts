@@ -49,9 +49,10 @@ export function artUrl(badge: CatalogBadge): string | null {
 export const codeOf = (badge: CatalogBadge): string => (badge.region ?? badge.language ?? '').toUpperCase();
 
 /** One hexagon: the picture or the code, in the colour of the badge, with the frame it has. */
-export function hexHtml(badge: CatalogBadge, frame = 'normal', size: 'sm' | 'md' | 'lg' = 'md'): string {
+export function hexHtml(badge: CatalogBadge, frame = 'normal', size: 'sm' | 'md' | 'lg' = 'md', loadSkeleton = false): string {
   const url = artUrl(badge);
-  const inner = url ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" width="64" height="64">` : `<b>${esc(codeOf(badge))}</b>`;
+  const imageLoading = loadSkeleton ? ' data-dash-image-loading' : '';
+  const inner = url ? `<img${imageLoading} src="${esc(url)}" alt="" loading="lazy" decoding="async" width="64" height="64">` : `<b>${esc(codeOf(badge))}</b>`;
   // The stars of the plans are drawn alone, with no colored hexagon behind them.
   const bare = badge.category === 'plan' || badge.unlock === 'plan' ? ' bd-bare' : '';
   const noBg = badge.color === 'none' || badge.color === 'transparent';
@@ -114,7 +115,7 @@ export function tileHtml(tile: Tile, words: Words): string {
     : badge.price ? `<span class="bd-price"><i class="bd-coin"></i>${badge.price}</span>` : `<span class="bd-price">${esc(words.free)}</span>`;
   const until = !tile.owned && badge.custom && badge.onSale && badge.saleUntil ? `<span class="bd-until">${esc(words.until(badge.saleUntil))}</span>` : '';
   const rarity = badge.rarity ? `<span class="bd-rar bd-r-${badge.rarity}">${esc(words.rarity[badge.rarity])}</span>` : '';
-  return `<button type="button" class="bd-tile${tile.owned ? ' is-owned' : ''}${tile.shown ? ' is-shown' : ''}" data-id="${esc(badge.id)}">${hexHtml(badge, tile.frame, 'md')}<span class="bd-name">${esc(tile.name)}</span><span class="bd-meta">${price}${rarity}</span>${until}</button>`;
+  return `<button type="button" class="bd-tile${tile.owned ? ' is-owned' : ''}${tile.shown ? ' is-shown' : ''}" data-id="${esc(badge.id)}">${hexHtml(badge, tile.frame, 'md', true)}<span class="bd-name">${esc(tile.name)}</span><span class="bd-meta">${price}${rarity}</span>${until}</button>`;
 }
 
 /** The showcase: one slot for each place of the plan with its badge or a plus, and the rest of the six locked. */

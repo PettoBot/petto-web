@@ -28,8 +28,9 @@ export async function loadSite(astro: any): Promise<Site | { status: 404 | 503 }
   if (guildRes.status === 404) return { status: 404 };
   if (!config || !guildRes.payload?.guild) return { status: 503 };
   const asked = astro.url.searchParams.get('lang');
-  const lang = asked ? asAppealLang(asked) : asAppealLang(astro.cookies.get('ap_lang')?.value ?? config.language);
-  if (asked) astro.cookies.set('ap_lang', lang, { path: '/appeal', maxAge: 60 * 60 * 24 * 180, sameSite: 'lax' });
+  const preferences = astro.cookies.get('petto_cookie_consent')?.value === 'preferences';
+  const lang = asked ? asAppealLang(asked) : asAppealLang((preferences ? astro.cookies.get('ap_lang')?.value : null) ?? config.language);
+  if (asked && preferences) astro.cookies.set('ap_lang', lang, { path: '/appeal', maxAge: 60 * 60 * 24 * 180, sameSite: 'lax' });
   return { id, path, lang, config, guild: { ...guildRes.payload.guild, path }, session };
 }
 

@@ -1,0 +1,83 @@
+<script is:inline>
+  (function () {
+    if (!location.pathname.startsWith('/dash') || window.__pettoDashMediaGuard) return;
+    window.__pettoDashMediaGuard = true;
+    document.body.classList.add('dash-media-guard');
+
+    var visualSelector = 'img, svg, canvas, .rk-thumb, [style*="background-image"]';
+    var imageState = new WeakMap();
+    function watchImage(img) {
+      if (!img.matches('[data-dash-image-loading]')) return;
+      var source = [img.getAttribute('src') || '', img.getAttribute('srcset') || '', img.getAttribute('sizes') || ''].join('|');
+      if (!source || /^(?:data:|blob:)/i.test(source)) return;
+      var previous = imageState.get(img);
+      if (previous && previous.source === source) return;
+      var state = { source: source };
+      imageState.set(img, state);
+      img.classList.remove('dash-media-reveal');
+      if (img.complete && img.naturalWidth > 0) {
+        img.dataset.pettoMediaState = 'ready';
+        return;
+      }
+      img.dataset.pettoMediaState = 'loading';
+      img.addEventListener('load', function () {
+        if (imageState.get(img) !== state) return;
+        img.dataset.pettoMediaState = 'ready';
+        img.classList.add('dash-media-reveal');
+      }, { once: true });
+      img.addEventListener('error', function () {
+        if (imageState.get(img) !== state) return;
+        img.dataset.pettoMediaState = 'error';
+      }, { once: true });
+      img.classList.add('dash-media-skeleton');
+    }
+    function inspect(node) {
+      if (!(node instanceof Element)) return;
+      if (node.matches('img[data-dash-image-loading]')) watchImage(node);
+      node.querySelectorAll('img[data-dash-image-loading]').forEach(watchImage);
+    }
+    document.querySelectorAll('img[data-dash-image-loading]').forEach(watchImage);
+
+    document.addEventListener('contextmenu', function (event) {
+      var target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest(visualSelector)) event.preventDefault();
+    }, true);
+    document.addEventListener('dragstart', function (event) {
+      var target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest(visualSelector)) event.preventDefault();
+    }, true);
+    document.addEventListener('selectstart', function (event) {
+      var target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest(visualSelector)) event.preventDefault();
+    }, true);
+    document.addEventListener('copy', function (event) {
+      var target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest(visualSelector)) { event.preventDefault(); return; }
+      var selection = window.getSelection();
+      if (!selection || !selection.rangeCount) return;
+      var range = selection.getRangeAt(0);
+      var selectedMedia = Array.from(document.querySelectorAll(visualSelector)).some(function (media) {
+        try { return range.intersectsNode(media); } catch (e) { return false; }
+      });
+      if (selectedMedia) event.preventDefault();
+    }, true);
+
+    new MutationObserver(function (records) {
+      records.forEach(function (record) {
+        if (record.type === 'childList') record.addedNodes.forEach(inspect);
+        else if (record.type === 'attributes') {
+          watchImage(record.target);
+        }
+      });
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+  })();
+</script>
+
+<style is:global>
+  body.dash-media-guard :is(img, svg, canvas) { -webkit-user-drag: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  body.dash-media-guard img[data-petto-media-state="loading"] { background: linear-gradient(110deg, color-mix(in srgb, var(--text) 5%, var(--card)) 28%, color-mix(in srgb, var(--text) 12%, var(--card)) 44%, color-mix(in srgb, var(--text) 5%, var(--card)) 62%); animation: dashImageSkeleton 1.25s ease-in-out infinite; }
+  body.dash-media-guard img.petto-dash-image-reveal { animation: dashMediaReveal .3s ease-out both; }
+  @keyframes dashImageSkeleton { 0%, 100% { opacity: .62; } 50% { opacity: 1; } }
+  @keyframes dashMediaReveal { from { opacity: .48; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  @media (prefers-reduced-motion: reduce) { body.dash-media-guard img[data-petto-media-state="loading"], body.dash-media-guard img.petto-dash-image-reveal { animation: none; } }
+</style>

@@ -18,6 +18,7 @@ mkdirSync(out, { recursive: true });
 
 cpSync('build', resolve(out, 'build'), { recursive: true });
 cpSync('server.mjs', resolve(out, 'server.mjs'));
+cpSync('memory-monitor.mjs', resolve(out, 'memory-monitor.mjs'));
 cpSync('discloud.config', resolve(out, 'discloud.config'));
 
 // Packages only the build or the Cloudflare host use: the compiled site does not load them when it runs on Node.

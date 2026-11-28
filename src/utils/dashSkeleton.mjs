@@ -3,7 +3,7 @@
 // theme tokens, so it works in the dark and light themes; reduced motion stops the shimmer there.
 //
 // A link says which shape fits the page it opens with data-sk (see SKELETON_KINDS); "form" is the default of a server page, "list" of the others.
-export const SKELETON_KINDS = ['stats', 'grid', 'cards', 'list', 'editor', 'form'];
+export const SKELETON_KINDS = ['stats', 'grid', 'cards', 'list', 'editor', 'form', 'rank'];
 
 const repeat = (count, html) => html.repeat(count);
 const panel = (fields) => `<div class="sk-panel"><span class="sk sk-head"></span><div class="sk-fields">${fields}</div></div>`;
@@ -23,6 +23,8 @@ export function skeletonShape(kind) {
       return `<div class="sk-toolbar"><span class="sk"></span><span class="sk btn-ish"></span></div><div class="sk-rows">${repeat(9, '<span class="sk"></span>')}</div>`;
     case 'editor':
       return '<div class="sk-editor"><div class="sk-col"><span class="sk sk-field"></span><span class="sk sk-field"></span><span class="sk sk-field tall"></span><span class="sk sk-field"></span></div><div class="sk-col"><span class="sk sk-card tall"></span></div></div>';
+    case 'rank':
+      return `<div class="dme-sk-rank-layout"><span class="sk dme-sk-rank-preview"></span><span class="sk dme-sk-rank-tabs"></span><div class="dme-sk-rank-grid">${repeat(8, '<span class="sk"></span>')}</div><span class="sk dme-sk-rank-footer"></span></div>`;
     default:
       return panel('<span class="sk"></span><span class="sk"></span><span class="sk wide"></span>') + panel('<span class="sk"></span><span class="sk"></span><span class="sk wide"></span>');
   }

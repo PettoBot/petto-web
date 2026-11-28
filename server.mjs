@@ -3,6 +3,7 @@ import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { startMemoryMonitor } from './memory-monitor.mjs';
 
 process.env.HOST ||= '0.0.0.0';
 process.env.PORT ||= '8080';
@@ -229,9 +230,13 @@ const withUnprefixedChanges = (listener) => (req, res) => {
 // by default, so a request sent on a connection that was just closed can hang until something gives up. Keeping the connections open longer than
 // the proxy does avoids that. This is set on the server that Astro creates, which is not reachable from here, so the creation is wrapped.
 const createServer = http.createServer.bind(http);
+const trackMemoryRequest = startMemoryMonitor();
 http.createServer = (...args) => {
   const index = args.findIndex((arg) => typeof arg === 'function');
-  if (index !== -1) args[index] = withLatency(withUnprefixedChanges(withCompression(withStaticCache(args[index]))));
+  if (index !== -1) {
+    const listener = withLatency(withUnprefixedChanges(withCompression(withStaticCache(args[index]))));
+    args[index] = (req, res) => { trackMemoryRequest(req, res); return listener(req, res); };
+  }
   const server = createServer(...args);
   server.keepAliveTimeout = 75_000;
   server.headersTimeout = 80_000;
@@ -248,7 +253,7 @@ const touch = (path) => fetch(`${origin()}${path}`, { headers: { 'user-agent': W
 // The pages of a server, by the files of the build: each one loads its code (and the menu's) the first time it is asked for. Asked for
 // a server id that is not one, a page stops at the session check, so this only loads code and reads nothing.
 const GUILD_PAGES = new URL('./build/dist/server/pages/dash/guild/_id_/', import.meta.url);
-const NOT_A_GUILD_PAGE = /-(?:api|file|image|live|export|import|restore|status|search|preview)$|^(?:events|version|live|role-blocks)$/;
+const NOT_A_GUILD_PAGE = /-(?:api|file|image|live|export|import|restore|status|search|preview)$|^(?:events|version|live|role-blocks|migrate-ai)$/;
 const guildPages = () => {
   try {
     return readdirSync(GUILD_PAGES).filter((file) => file.endsWith('.astro.mjs')).map((file) => file.slice(0, -'.astro.mjs'.length)).filter((name) => !NOT_A_GUILD_PAGE.test(name));
