@@ -50,6 +50,13 @@ export function isDiscordNotice(raw) {
 /** Where a visitor who is already logged in goes from /dash (and where a plain login lands): their profile, which says "Discord did not answer" itself. */
 export const LANDING_PATH = '/dash/me';
 
+const SAFE_LOGIN_RETURN_TO = /^\/(?:(?:es|pt-br)\/(?=dash))?(?:appeal\/[a-z0-9-]{3,32}(?:\/(?:form\/\d{1,12}|status\/[0-9a-f-]{36}))?$|dash(?:\/|$)|feedback(?:\/(?:new|\d{1,12}))?$|f\/[0-9A-Za-z]{12}$|(?:(?:es|pt-br)\/)?form[#/][0-9A-Za-z]{12}$|premium\/checkout\?plan=premium-[135]-(?:month|year)&terms=1$)/;
+
+/** Keep post-login destinations on routes that already accept signed-in members. @param {unknown} value */
+export function safeLoginReturnTo(value) {
+  return typeof value === 'string' && SAFE_LOGIN_RETURN_TO.test(value) ? value : LANDING_PATH;
+}
+
 /** @param {unknown} _raw */
 export function landingPath(_raw) {
   return LANDING_PATH;
@@ -60,23 +67,11 @@ export function homeHref(lang) {
   return lang === 'es' ? '/es/' : lang === 'pt-BR' ? '/pt-br/' : '/';
 }
 
-// ---- The question "do you want Petto to add you to the support server?" before the dashboard login.
-// Discord only lets Petto add somebody to a server when they allow it on its own screen (the scope `guilds.join`), so the login asks first and
-// asks Discord for that scope only when the answer is yes. The question is asked once per browser (a cookie remembers that it was asked, not the
-// answer: a person who left the server is never added again without being asked).
+// Discord only lets Petto add somebody to the support server when they allow it on its own screen (the scope `guilds.join`), so the site asks
+// after login and asks Discord for that scope only when the answer is yes.
 
 /** The scopes of the login: who you are, your servers and the email of your Discord account (so you can choose to use it as your contact email: it is never saved without a click), and, only when the visitor said yes, joining the support server. @param {boolean} joinSupport */
 export function loginScope(joinSupport) {
   return joinSupport ? 'identify guilds email guilds.join' : 'identify guilds email';
 }
 
-/**
- * What /dash/login does with the answer of the address (`?support=yes|no`) and the cookie that says the question was already asked.
- * @param {{ answer?: unknown, asked?: unknown }} input
- * @returns {{ ask: boolean, join: boolean, remember: boolean }} `ask`: show the question first; `join`: ask Discord to add the visitor; `remember`: set the cookie
- */
-export function supportChoice({ answer = null, asked = null } = {}) {
-  if (answer === 'yes') return { ask: false, join: true, remember: true };
-  if (answer === 'no') return { ask: false, join: false, remember: true };
-  return { ask: asked !== '1', join: false, remember: false };
-}

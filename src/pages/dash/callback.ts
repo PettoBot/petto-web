@@ -6,10 +6,31 @@ import { profileFromUser } from '../../utils/dashProfile.mjs';
 import { getEnv } from '../../utils/env';
 import { getDashLang, makeT } from '../../i18n/dash';
 import { withDashPrefix } from '../../utils/dashPrefix.mjs';
-import { LANDING_PATH } from '../../utils/dashLogin.mjs';
+import { LANDING_PATH, safeLoginReturnTo } from '../../utils/dashLogin.mjs';
 import { callPettoSupportJoin } from '../../utils/pettoBotApi';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+const SUPPORT_GUILD_ID = '1414452131850879080';
+
+/** Return true/false for membership, or null when Discord cannot confirm it. */
+async function isSupportServerMember(accessToken: string): Promise<boolean | null> {
+  try {
+    const response = await fetch('https://discord.com/api/v10/users/@me/guilds?limit=200', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) {
+      console.warn(`[oauth] support-server membership check failed: ${response.status}`);
+      return null;
+    }
+    const guilds = await response.json();
+    if (!Array.isArray(guilds)) return null;
+    return guilds.some((guild: any) => String(guild?.id) === SUPPORT_GUILD_ID);
+  } catch (error) {
+    console.warn(`[oauth] support-server membership check failed: ${error instanceof Error ? error.name : 'unknown error'}`);
+    return null;
+  }
+}
 
 /** A small page that shows the loading animation while the next page (the profile) loads. */
 function loadingPage(target: string, dt: (key: string) => string): Response {
@@ -91,6 +112,14 @@ export const GET: APIRoute = async ({ url, redirect: plainRedirect, cookies, loc
       maxAge: 60 * 60 * 24 * 7,
     });
 
+    // A form filled on the web says which form in the OAuth state (form.<public id>.<lang>), so the visitor comes back to it even
+    // without the cookie.
+    const fromState = /^form\.([0-9A-Za-z]{12})\.(en|es|pt)$/.exec(url.searchParams.get('state') ?? '');
+    const afterLogin = cookies.get('petto_after_login')?.value || (fromState ? `${fromState[2] === 'es' ? '/es' : fromState[2] === 'pt' ? '/pt-br' : ''}/form/${fromState[1]}` : undefined);
+    cookies.delete('petto_after_login', { path: '/' });
+    // Only places of this site that need a signed-in member: the dashboard, the appeal site, the feedback board, the forms filled on the web, and the checkout that opens from the Premium page.
+    const returnTo = safeLoginReturnTo(afterLogin);
+
     // Only when this very login asked to join the support server, and Discord gave the permission for it: the bot adds the person. The login
     // never waits for it or fails because of it.
     const wantsJoin = cookies.get('petto_join_support')?.value === '1';
@@ -99,13 +128,18 @@ export const GET: APIRoute = async ({ url, redirect: plainRedirect, cookies, loc
       await callPettoSupportJoin({ locals } as any, user.id, token.access_token).catch(() => null);
     }
 
-    // A form filled on the web says which form in the OAuth state (form.<public id>.<lang>), so the visitor comes back to it even
-    // without the cookie.
-    const fromState = /^form\.([0-9A-Za-z]{12})\.(en|es|pt)$/.exec(url.searchParams.get('state') ?? '');
-    const afterLogin = cookies.get('petto_after_login')?.value || (fromState ? `${fromState[2] === 'es' ? '/es' : fromState[2] === 'pt' ? '/pt-br' : ''}/form/${fromState[1]}` : undefined);
-    cookies.delete('petto_after_login', { path: '/' });
-    // Only places of this site that need a signed-in member: the dashboard, the appeal site, the feedback board, the forms filled on the web, and the checkout that opens from the Premium page.
-    const returnTo = afterLogin && /^\/(?:(?:es|pt-br)\/(?=dash))?(?:appeal\/[a-z0-9-]{3,32}(?:\/(?:form\/\d{1,12}|status\/[0-9a-f-]{36}))?$|dash(?:\/|$)|feedback(?:\/(?:new|\d{1,12}))?$|f\/[0-9A-Za-z]{12}$|(?:(?:es|pt-br)\/)?form[#/][0-9A-Za-z]{12}$|premium\/checkout\?plan=premium-[135]-(?:month|year)&terms=1$)/.test(afterLogin) ? afterLogin : LANDING_PATH;
+    // A new visitor sees the optional support-server choice after authentication, and only when Discord confirms they are not already in it.
+    // If Discord is unavailable, keep the login working and skip the prompt rather than risk asking an existing member.
+    if (!wantsJoin && cookies.get('petto_support_asked')?.value !== '1' && await isSupportServerMember(token.access_token) === false) {
+      cookies.set('petto_after_login', returnTo, {
+        httpOnly: true,
+        secure: url.protocol === 'https:',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 600,
+      });
+      return redirect('/dash/login?support=after');
+    }
     // The destination is checked above, so it is safe to put in the page. Only the plain landing page gets the animation.
     if (returnTo === LANDING_PATH) return loadingPage(withDashPrefix(returnTo, lang), makeT(lang));
     return redirect(returnTo);

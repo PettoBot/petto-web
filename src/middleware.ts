@@ -206,7 +206,7 @@ async function handle({ url, cookies, locals, rewrite, request }: APIContext, ne
   const board = url.pathname.match(/^\/(es|pt-br)(\/feedback(?:\/.*)?)$/i);
   if (board && !/^\/feedback\/login(?:[/?#]|$)/.test(board[2])) {
     const { lang } = prefixes[board[1].toLowerCase()];
-    cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
+    if (cookies.get('petto_cookie_consent')?.value === 'preferences') cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
     (locals as Record<string, unknown>).dashLang = lang;
     return rewrite(`${board[2]}${url.search}`);
   }
@@ -215,7 +215,7 @@ async function handle({ url, cookies, locals, rewrite, request }: APIContext, ne
   const sentPrefix = (request.headers.get('x-petto-dash-prefix') ?? '').toLowerCase().replace(/^\//, '');
   if (prefixes[sentPrefix] && !['GET', 'HEAD'].includes(request.method.toUpperCase()) && /^\/dash(?:\/|$)/.test(url.pathname)) {
     const { lang, path } = prefixes[sentPrefix];
-    cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
+    if (cookies.get('petto_cookie_consent')?.value === 'preferences') cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
     (locals as Record<string, unknown>).dashLang = lang;
     return keepPrefix(await next(), path, url.origin);
   }
@@ -229,7 +229,7 @@ async function handle({ url, cookies, locals, rewrite, request }: APIContext, ne
     headers.append('set-cookie', `petto_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${url.protocol === 'https:' ? '; Secure' : ''}`);
     return new Response(null, { status: 302, headers });
   }
-  cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
+  if (cookies.get('petto_cookie_consent')?.value === 'preferences') cookies.set(LANG_COOKIE, lang, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
   (locals as Record<string, unknown>).dashLang = lang;
   return keepPrefix(await rewrite(`${match[2]}${url.search}`), path, url.origin);
 }

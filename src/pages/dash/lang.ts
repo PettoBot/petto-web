@@ -7,7 +7,7 @@ const allowed = ['en', 'es', 'pt-BR'];
 // Saves the language choice and returns to the page the visitor was on.
 export const GET: APIRoute = async ({ url, cookies, redirect }) => {
   const to = url.searchParams.get('to') ?? '';
-  if (allowed.includes(to)) {
+  if (allowed.includes(to) && cookies.get('petto_cookie_consent')?.value === 'preferences') {
     cookies.set(LANG_COOKIE, to, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax', secure: url.protocol === 'https:' });
   }
   const next = url.searchParams.get('next') ?? '/dash';
