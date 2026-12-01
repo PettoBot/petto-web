@@ -12,99 +12,168 @@ const locale = dashLocale(lang);
 const dt = makeT(lang);
 const isXp = board === 'xp';
 const active = isXp ? 'leaderboard-xp' : 'leaderboard-richest';
-const title = isXp ? dt('Global XP') : dt('Richest Users');
+const title = isXp ? dt('Petto Legends') : dt('Richest Users');
 const valueLabel = isXp ? 'XP' : dt('ceramos');
 const format = (value: number) => Math.max(0, Number(value) || 0).toLocaleString(locale);
 const valueOf = (entry: GlobalBoardEntry) => isXp ? Number(entry.xp ?? 0) : Number(entry.balance ?? 0);
 const topThree = data?.topThree ?? [];
+const podium = [topThree.find((entry) => entry.rank === 2), topThree.find((entry) => entry.rank === 1), topThree.find((entry) => entry.rank === 3)].filter((entry): entry is GlobalBoardEntry => Boolean(entry));
 const entries = data?.rows ?? [];
 const viewer = data?.viewer;
 const share = data && data.totalValue > 0 ? Math.round(data.topThreeValue / data.totalValue * 100) : 0;
 const currentValue = viewer?.value ?? 0;
+const globalLevelTotal = (level: number) => level <= 0 ? 0 : Math.round(((level ** 3 + 50 * level ** 2 + 100 * level) * 2.5) / 50) * 50;
+const currentLevel = viewer?.level ?? 0;
+const fallbackLevelXpNeeded = globalLevelTotal(currentLevel + 1) - globalLevelTotal(currentLevel);
+const fallbackLevelXpCurrent = Math.max(0, currentValue - globalLevelTotal(currentLevel));
+const fallbackXpToNextLevel = Math.max(0, globalLevelTotal(currentLevel + 1) - currentValue);
 const gapToTop100 = data && viewer?.rank && viewer.rank <= 100 ? 0 : Math.max(0, (data?.cutoff ?? 0) - currentValue);
 const viewerPlace = viewer?.visible === false ? '—' : viewer?.rank ? `#${format(viewer.rank)}` : '—';
 const viewerSummary = viewer?.visible === false
   ? dt('Hidden from the global leaderboard. Change this in Privacy and session.')
-  : viewer?.rank
-    ? (isXp ? `${dt('Level')} ${format(viewer.level ?? 0)} · ` : '') + `${format(currentValue)} ${valueLabel}`
-    : dt('No score yet');
-const viewerGap = viewer?.visible === false
-  ? dt('Your XP and ceramos remain yours; this only hides your name from the public ranking.')
-  : viewer?.rank && viewer.rank <= 100
-    ? dt('You are in the top 100.')
-    : `${format(gapToTop100)} ${valueLabel} ${dt('to reach the top 100')}`;
+  : (isXp ? `${dt('Level')} ${format(viewer?.level ?? 0)} · ` : '') + `${format(currentValue)} ${valueLabel}`;
+const topTenCutoff = data?.topTenCutoff ?? entries.find((entry) => entry.rank === 10)?.[isXp ? 'xp' : 'balance'];
+const gapToTop10 = viewer?.rank && viewer.rank <= 10 ? 0 : topTenCutoff == null ? null : Math.max(0, topTenCutoff - currentValue);
+const goalTop100 = viewer?.rank && viewer.rank <= 100 ? 0 : gapToTop100;
+const goalTop10 = viewer?.rank && viewer.rank <= 10 ? 0 : gapToTop10;
+const goalFirst = Math.max(0, (topThree.find((entry) => entry.rank === 1) ? valueOf(topThree.find((entry) => entry.rank === 1)!) - currentValue : 0));
+const levelXpNeeded = Math.max(1, viewer?.levelXpNeeded ?? fallbackLevelXpNeeded);
+const levelProgressPercent = Math.min(100, Math.max(0, ((viewer?.levelXpCurrent ?? fallbackLevelXpCurrent) / levelXpNeeded) * 100));
+const xpToNextLevel = Math.max(0, viewer?.xpToNextLevel ?? fallbackXpToNextLevel);
+const levelForXp = (xp: number) => { let level = 0; while (level < 1000 && xp >= globalLevelTotal(level + 1)) level += 1; return level; };
+const levelsOnBoard = data?.levelRange ?? { min: levelForXp(data?.cutoff ?? 0), max: levelForXp(valueOf(topThree.find((entry) => entry.rank === 1) ?? { rank: 1, userId: '', name: null, avatar: null })) };
 const avatar = (entry: GlobalBoardEntry) => entry.avatar;
 const placeName = (entry: GlobalBoardEntry) => entry.name || `${dt('Discord user')} ${entry.userId.slice(-4)}`;
+const rangeStart = (page - 1) * (data?.pageSize || 25) + 1;
+const rangeEnd = Math.min(page * (data?.pageSize || 25), data?.total ?? 0, 100);
+const placeUser = (entry: GlobalBoardEntry) => entry.username ? `@${entry.username}` : '';
 ---
 <DashMeLayout user={user} active={active} pageTitle={title}>
   <div class="glb" data-global-board>
     <header class="glb-head">
-      <div>
-        <span class="glb-eyebrow"><Icon name={isXp ? 'ph:keyboard-fill' : 'ph:coins-fill'} width="16" height="16" />{dt('Global leaderboard')}</span>
-        <h1>{title}</h1>
-        <p>{isXp ? dt('The members with the most global chat XP across Petto servers.') : dt('The members holding the most ceramos across Petto.')}</p>
-      </div>
-      <nav class="glb-tabs" aria-label={dt('Leaderboards')}>
-        <a href="/dash/leaderboard/richest" class:list={{ active: !isXp }} aria-current={!isXp ? 'page' : undefined}><Icon name="ph:coins-fill" width="17" height="17" />{dt('Richest Users')}</a>
-        <a href="/dash/leaderboard/xp" class:list={{ active: isXp }} aria-current={isXp ? 'page' : undefined}><Icon name="ph:keyboard-fill" width="17" height="17" />{dt('Global XP')}</a>
-      </nav>
+      <h1>{title}</h1>
+      <p>{isXp ? dt('The members with the most global chat XP across Petto servers.') : dt('The members holding the most ceramos across Petto.')}</p>
     </header>
 
     {data ? (
       <>
-        <section class="glb-panel glb-podium-panel" aria-labelledby="glb-top-three">
-          <div class="glb-panel-title"><div><span class="glb-eyebrow">{dt('The podium')}</span><h2 id="glb-top-three">{dt('Top 3')}</h2></div><span class="glb-refresh"><Icon name="ph:globe-hemisphere-west-fill" width="14" height="14" />{dt('Across Petto')}</span></div>
-          {topThree.length ? (
-            <div class="glb-podium">
-              {topThree.map((entry) => (
-                <article class:list={['glb-place', `glb-place-${entry.rank}`]} style={`--place-delay:${entry.rank * 100}ms`}>
-                  <div class="glb-avatar-ring">
-                    {avatar(entry) ? <img src={avatar(entry)!} alt="" width="68" height="68" decoding="async" /> : <span class="glb-avatar-fallback"><Icon name="ph:user-fill" width="25" height="25" /></span>}
-                    <span class="glb-avatar-rank">{entry.rank === 1 ? <Icon name="ph:crown-fill" width="13" height="13" /> : entry.rank}</span>
-                  </div>
-                  <strong class="glb-name" title={placeName(entry)}>{placeName(entry)}</strong>
-                  {isXp && <span class="glb-level">{dt('Level')} {format(entry.level ?? 0)}</span>}
-                  <span class="glb-score">{format(valueOf(entry))} <small>{valueLabel}</small></span>
-                  <div class="glb-podium-step"><span>{entry.rank}</span></div>
-                </article>
-              ))}
-              <div class:list={['glb-emblem', { 'glb-emblem-coins': !isXp }]} aria-hidden="true">
-                <Icon name={isXp ? 'ph:keyboard-fill' : 'ph:coins-fill'} width="28" height="28" />
-                <i></i><i></i><i></i>
-              </div>
+        <div class="glb-overview">
+          <section class="glb-panel glb-podium-panel" aria-labelledby="glb-top-three">
+            <div class="glb-panel-title">
+              <h2 id="glb-top-three">{dt('Top 3')}</h2>
             </div>
-          ) : (
-            <div class="glb-empty"><Icon name="ph:trophy-fill" width="22" height="22" /><span>{dt('Nobody has reached the board yet.')}</span></div>
-          )}
-          <div class="glb-stats">
-            <div><span>{dt('Total on the board')}</span><strong>{format(data.totalValue)} <small>{valueLabel}</small></strong></div>
-            <div><span>{dt('Held by the top 3')}</span><strong>{share}%</strong></div>
-            <div><span>{dt('100th place')}</span><strong>{format(data.cutoff)} <small>{valueLabel}</small></strong></div>
-          </div>
-        </section>
+            {podium.length ? (
+              <div class="glb-podium">
+                {podium.map((entry) => (
+                  <article class:list={['glb-place', `glb-place-${entry.rank}`, { 'glb-place-rich': !isXp }]}>
+                    <span class="glb-place-label">{entry.rank === 1 ? dt('1st place') : entry.rank === 2 ? dt('2nd place') : dt('3rd place')}</span>
+                    {!isXp && entry.rank === 1 && <svg class="glb-rich-crown" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 5 4 4-7 4 7 5-4-2 11H5L3 7Z"/><path d="M6 21h12"/></svg>}
+                    <div class="glb-avatar-ring">
+                      {avatar(entry) ? <img src={avatar(entry)!} alt="" width="64" height="64" decoding="async" /> : <span class="glb-avatar-fallback"><Icon name="ph:user-fill" width="23" height="23" /></span>}
+                    </div>
+                    <strong class="glb-name" title={placeName(entry)}>{placeName(entry)}</strong>
+                    {isXp && <span class="glb-level">{dt('Level')} {format(entry.level ?? 0)}</span>}
+                    <span class="glb-score">{format(valueOf(entry))}{isXp && <> <small>{valueLabel}</small></>}</span>
+                    {!isXp && <small class="glb-score-unit">{valueLabel}</small>}
+                    {!isXp && (() => {
+                      const coinCount = entry.rank === 1 ? 13 : entry.rank === 2 ? 9 : 7;
+                      const stackHeight = Math.ceil(34 + (coinCount - 1) * 8.8);
+                      return (
+                        <svg class="glb-coin-pile" viewBox={`0 0 120 ${stackHeight}`} role="presentation" aria-hidden="true">
+                          {Array.from({ length: coinCount }).map((_, index) => (
+                            <g class="glb-coin-layer" style={`--coin-index:${index}`} transform={`translate(0 ${(coinCount - 1 - index) * 8.8})`}>
+                              <path class="glb-coin-side" d="M12 14c0 6 21.5 11 48 11s48-5 48-11v8c0 6-21.5 11-48 11s-48-5-48-11v-8Z" />
+                              <path class="glb-coin-ridge" d="M14 27c8 4 25 6 46 6s38-2 46-6" />
+                              <ellipse class="glb-coin-face" cx="60" cy="14" rx="48" ry="13" />
+                              <ellipse class="glb-coin-inset" cx="60" cy="14" rx="40" ry="9" />
+                              {index === coinCount - 1 && <image class="glb-coin-mark" href="/assets/ceramos/coin.png" x="12" y="1" width="96" height="26" preserveAspectRatio="none" />}
+                            </g>
+                          ))}
+                        </svg>
+                    );})()}
+                    <div class="glb-podium-step"><span>{entry.rank}</span></div>
+                  </article>
+                ))}
+                {isXp ? (
+                  <div class="glb-rank-art" aria-hidden="true">
+                    <span class="glb-keycap"><span>1</span></span>
+                    <svg class="glb-keyboard-art" viewBox="0 0 300 100" role="presentation">
+                      <defs>
+                        <linearGradient id="glb-keyboard-shell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#25272c"/><stop offset="1" stop-color="#111215"/></linearGradient>
+                        <linearGradient id="glb-key-surface" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#494c52"/><stop offset="1" stop-color="#303238"/></linearGradient>
+                      </defs>
+                      <g class="glb-keyboard-half glb-keyboard-half-left">
+                        <path class="glb-keyboard-body" d="M18 20Q17 13 25 12L137 14l6 10-6 8 7 8-7 8 7 8-8 8 6 8-7 1L28 82q-7 0-8-7Z" />
+                        {Array.from({ length: 2 }).map((_, row) => Array.from({ length: 4 }).map((__, col) => <rect class="glb-key" x={29 + col * 26} y={25 + row * 22} width="20" height="16" rx="3" style={`--key-index:${row * 4 + col}`} />))}
+                      </g>
+                      <g class="glb-keyboard-half glb-keyboard-half-right">
+                        <path class="glb-keyboard-body" d="m157 14 118-2q8 0 8 8l-4 54q0 8-7 8L166 73l-7-7 6-8-8-8 7-8-7-8 7-8-8-10Z" />
+                        {Array.from({ length: 2 }).map((_, row) => Array.from({ length: 4 }).map((__, col) => <rect class="glb-key" x={171 + col * 26} y={25 + row * 22} width="20" height="16" rx="3" style={`--key-index:${row * 4 + col + 8}`} />))}
+                      </g>
+                      <g class="glb-keyboard-rims-top">
+                        <path class="glb-keyboard-rim" d="M25 17 132 19" />
+                        <path class="glb-keyboard-rim" d="M168 20 273 18" />
+                      </g>
+                      <g class="glb-keyboard-rims-bottom">
+                        <path class="glb-keyboard-rim" d="M28 78 130 69" />
+                        <path class="glb-keyboard-rim" d="M168 69 272 78" />
+                      </g>
+                      <path class="glb-keyboard-plus" d="M146 46h8m-4-4v8" />
+                      <path class="glb-keyboard-chip" d="m158 24 7 6-2 9-7-5Z" />
+                    </svg>
+                    <i class="glb-rank-spark glb-rank-spark-a"></i>
+                    <i class="glb-rank-spark glb-rank-spark-b"></i>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div class="glb-empty"><Icon name="ph:trophy-fill" width="22" height="22" /><span>{dt('Nobody has reached the board yet.')}</span></div>
+            )}
+            <div class="glb-stats">
+              <div><span>{dt(isXp ? 'XP on the board' : 'Ceramos on the board')}</span><strong>{format(data.totalValue)} <small>{valueLabel}</small></strong></div>
+              <div><span>{dt(isXp ? 'Levels on the board' : 'Held by the top 3')}</span><strong>{isXp ? `${format(levelsOnBoard.min)} to ${format(levelsOnBoard.max)}` : `${share}%`}</strong></div>
+              <div><span>{dt(data.total >= 100 ? '100th place' : 'Last place')}</span><strong>{format(data.cutoff)} <small>{valueLabel}</small></strong></div>
+            </div>
+          </section>
 
-        <section class="glb-panel glb-you" aria-labelledby="glb-your-place">
-          <div class="glb-you-main">
-            <span class="glb-eyebrow">{dt('Your place')}</span>
-            <h2 id="glb-your-place">{viewerPlace}</h2>
-            <p>{viewerSummary}</p>
-            <small>{viewerGap}</small>
-          </div>
-          <div class="glb-you-aside">
-            {user.avatar && <img src={user.avatar} width="42" height="42" alt="" decoding="async" />}
-            <div><span>{dt('Leaderboard privacy')}</span><a href="/dash/privacy">{dt('Manage in Privacy and session')} <Icon name="ph:arrow-up-right" width="13" height="13" /></a></div>
-          </div>
-        </section>
+          <section class="glb-panel glb-you" aria-labelledby="glb-your-place">
+            <div class="glb-you-head"><span>{dt('Your place')}</span>{user.avatar ? <img src={user.avatar} width="38" height="38" alt="" decoding="async" /> : <span class="glb-you-fallback"><Icon name="ph:user-fill" width="19" height="19" /></span>}</div>
+            <div class="glb-you-rank"><h2 id="glb-your-place">{viewerPlace}</h2><p>{viewerSummary}</p>{viewer?.visible !== false && viewer?.rank && viewer.rank > 100 && <small>{dt('Not in the top 100')}</small>}</div>
+            {isXp && <>
+              <div class="glb-progress" role="progressbar" aria-label={dt('Progress to next level')} aria-valuenow={Math.round(levelProgressPercent)} aria-valuemin="0" aria-valuemax="100"><span style={`width:${levelProgressPercent}%`}></span></div>
+              <div class="glb-level-next"><span>{format(xpToNextLevel)} {dt('XP to level')} {format(viewer?.nextLevel ?? ((viewer?.level ?? 0) + 1))}</span></div>
+            </>}
+            <div class="glb-goals" aria-label={dt('Goals')}>
+              <div><span>{dt('To the top 100')}</span><strong>{format(goalTop100)} {valueLabel}</strong></div>
+              <div><span>{dt('To the top 10')}</span><strong>{goalTop10 == null ? '—' : `${format(goalTop10)} ${valueLabel}`}</strong></div>
+              <div><span>{dt('To first place')}</span><strong>{format(goalFirst)} {valueLabel}</strong></div>
+            </div>
+            <div class="glb-you-note"><span class="glb-note-emoji" aria-hidden="true">{isXp ? '⌨️' : '🪙'}</span><span>{dt(isXp ? 'Keep earning global XP and levels.' : 'Earn ceramos through Petto rewards and activities.')}</span></div>
+            <a class="glb-privacy-link" href="/dash/privacy">{dt('Manage in Privacy and session')} <Icon name="ph:arrow-right-bold" width="13" height="13" /></a>
+          </section>
+        </div>
 
         <section class="glb-panel glb-table-panel" aria-labelledby="glb-top-list">
-          <div class="glb-panel-title"><div><span class="glb-eyebrow">{dt('The community')}</span><h2 id="glb-top-list">{dt('Top 100')}</h2></div><span class="glb-count">{format(data.total)} {dt('members')}</span></div>
+          <div class="glb-list-head">
+            <h2 id="glb-top-list">{dt('Top 100')}</h2>
+            <div class="glb-list-controls">
+              <nav class="glb-range-tabs" aria-label={dt('Leaderboard ranges')}>
+                {[1, 2, 3, 4].map((range) => {
+                  const start = (range - 1) * 25 + 1;
+                  const end = Math.min(range * 25, 100);
+                  return <a href={`?page=${range}`} class={page === range ? 'active' : undefined} aria-current={page === range ? 'page' : undefined}>{start}–{end}</a>;
+                })}
+              </nav>
+              <label class="glb-search"><Icon name="ph:magnifying-glass-bold" width="16" height="16" /><input type="search" placeholder={dt('Name or username')} aria-label={dt('Name or username')} data-global-board-search /></label>
+            </div>
+          </div>
           {entries.length ? (
-            <ol class="glb-list" start={(page - 1) * (data.pageSize || 25) + 1}>
-              {entries.map((entry) => (
-                <li class:list={{ 'glb-row-you': entry.userId === user.userId }}>
+            <ol class="glb-list" start={rangeStart} data-global-board-list>
+              {entries.map((entry, index) => (
+                <li class:list={{ 'glb-row-you': entry.userId === user.userId }} style={`--row-delay:${Math.min(index * 16, 320)}ms`} data-board-search={`${placeName(entry)} ${placeUser(entry)}`.toLocaleLowerCase()}>
                   <span class:list={['glb-row-rank', { 'glb-row-medal': entry.rank <= 3 }]}>{entry.rank}</span>
                   {avatar(entry) ? <img class="glb-row-avatar" src={avatar(entry)!} alt="" width="42" height="42" loading="lazy" decoding="async" /> : <span class="glb-row-avatar glb-row-fallback"><Icon name="ph:user-fill" width="17" height="17" /></span>}
-                  <span class="glb-row-person"><strong>{placeName(entry)}</strong>{isXp && <small>{dt('Level')} {format(entry.level ?? 0)}</small>}</span>
+                  <span class="glb-row-person"><strong>{placeName(entry)}{isXp && <small class="glb-row-level">{dt('Level')} {format(entry.level ?? 0)}</small>}</strong><small>{placeUser(entry) || `${dt('Discord user')} ${entry.userId.slice(-4)}`}</small></span>
                   <strong class="glb-row-score">{format(valueOf(entry))} <small>{valueLabel}</small></strong>
                 </li>
               ))}
@@ -113,7 +182,7 @@ const placeName = (entry: GlobalBoardEntry) => entry.name || `${dt('Discord user
             <div class="glb-empty"><Icon name="ph:users-three-fill" width="22" height="22" /><span>{dt('Nobody has reached the board yet.')}</span></div>
           )}
           <nav class="glb-pages" aria-label={dt('Leaderboard pages')}>
-            <span>{format((page - 1) * (data.pageSize || 25) + (entries.length ? 1 : 0))}–{format(Math.min(page * (data.pageSize || 25), data.total))} {dt('of')} {format(Math.min(data.total, 100))}</span>
+            <span>{format(rangeStart)}–{format(rangeEnd)} {dt('of')} {format(Math.min(data.total, 100))}</span>
             <div>
               {page > 1 && <a href={`?page=${page - 1}`}><Icon name="ph:caret-left-bold" width="14" height="14" />{dt('Previous')}</a>}
               {page < 4 && page * (data.pageSize || 25) < data.total && <a href={`?page=${page + 1}`}>{dt('Next')}<Icon name="ph:caret-right-bold" width="14" height="14" /></a>}
@@ -133,134 +202,170 @@ const placeName = (entry: GlobalBoardEntry) => entry.name || `${dt('Discord user
 </DashMeLayout>
 
 <style>
-  .glb { display: grid; gap: 16px; min-width: 0; }
-  .glb-head { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 14px; }
-  .glb-head h1 { margin: 6px 0 4px; font: 700 clamp(27px, 3vw, 36px)/1.05 var(--font-display, inherit); letter-spacing: -.035em; }
-  .glb-head p { margin: 0; color: var(--text-muted); font-size: 13px; }
-  .glb-eyebrow { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
-  .glb-eyebrow :global(svg) { color: var(--text-muted); }
-  .glb-tabs { display: flex; gap: 5px; max-width: 100%; border: 1px solid var(--border-soft); border-radius: 13px; padding: 4px; background: var(--card); }
-  .glb-tabs a { display: inline-flex; align-items: center; gap: 7px; padding: 9px 11px; border-radius: 9px; color: var(--text-muted); font-size: 12px; font-weight: 650; text-decoration: none; transition: background var(--m-fast) ease, color var(--m-fast) ease; }
-  .glb-tabs a:hover { color: var(--text); background: var(--card-hover); }
-  .glb-tabs a.active { color: var(--text); background: var(--accent-soft); box-shadow: inset 0 -2px var(--green, var(--accent)); }
-  [data-global-board][aria-busy="true"] .glb-retry :global(svg) { animation: glb-spin .8s linear infinite; }
-  @keyframes glb-spin { to { transform: rotate(360deg); } }
-  .glb-panel { border: 1px solid var(--border-soft); border-radius: 17px; background: var(--card); overflow: hidden; }
-  .glb-panel-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 17px 19px; }
-  .glb-panel-title h2 { margin: 3px 0 0; font: 700 20px/1.15 var(--font-display, inherit); }
-  .glb-refresh, .glb-count { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11.5px; }
-  .glb-podium-panel { background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 55%), var(--card); }
-  .glb-podium { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; min-height: 312px; padding: 16px clamp(12px, 6vw, 90px) 0; overflow: hidden; }
-  .glb-place { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; min-width: 0; opacity: 0; animation: glb-rise .68s cubic-bezier(.2,.8,.2,1) forwards; animation-delay: var(--place-delay); z-index: 1; }
-  .glb-place-1 { grid-column: 2; grid-row: 1; }
-  .glb-place-2 { grid-column: 1; grid-row: 1; animation-delay: 200ms; }
-  .glb-place-3 { grid-column: 3; grid-row: 1; animation-delay: 400ms; }
-  .glb-avatar-ring { position: relative; display: grid; place-items: center; width: 78px; height: 78px; margin-bottom: 9px; border-radius: 50%; background: linear-gradient(145deg, var(--accent), var(--green, #98d879)); padding: 3px; box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 8%, transparent), 0 10px 28px color-mix(in srgb, var(--accent) 20%, transparent); }
-  .glb-place-1 .glb-avatar-ring { width: 94px; height: 94px; }
-  .glb-avatar-ring img, .glb-avatar-fallback { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: var(--card); color: var(--text-muted); }
-  .glb-avatar-rank { position: absolute; right: -3px; bottom: -2px; display: grid; place-items: center; width: 25px; height: 25px; border: 2px solid var(--card); border-radius: 50%; background: var(--accent); color: var(--bg, #17171a); font-size: 11px; font-weight: 850; }
-  .glb-place-1 .glb-avatar-rank { background: var(--text); color: var(--card); }
-  .glb-name { max-width: 100%; overflow: hidden; color: var(--text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-  .glb-level { color: var(--text-muted); font-size: 11px; margin-top: 2px; }
-  .glb-score { margin-top: 4px; color: var(--text); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
-  .glb-score small, .glb-row-score small { color: var(--text-muted); font-size: 10px; font-weight: 600; }
-  .glb-podium-step { display: grid; place-items: center; width: 84%; min-height: 58px; margin-top: 11px; border: 1px solid var(--border); border-bottom-width: 3px; border-radius: 12px 12px 0 0; background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 13%, var(--card)), var(--card-hover)); color: var(--text-dim); font-size: 22px; font-weight: 800; }
-  .glb-place-1 .glb-podium-step { min-height: 85px; background: linear-gradient(160deg, color-mix(in srgb, var(--green, #a8e77f) 20%, var(--card)), var(--card-hover)); color: var(--green, var(--accent)); }
-  .glb-place-2 .glb-podium-step { min-height: 58px; }
-  .glb-place-3 .glb-podium-step { min-height: 43px; }
-  .glb-emblem { position: absolute; left: 50%; bottom: 32px; display: grid; place-items: center; width: 48px; height: 48px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 15px; background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 40%, var(--card)), var(--card-hover)); color: var(--text); box-shadow: 0 8px 22px #0003; transform: translateX(-50%) rotate(-8deg); animation: glb-emblem-in .8s .4s cubic-bezier(.2,.9,.3,1.3) both, glb-float 3s 1.3s ease-in-out infinite; z-index: 2; }
-  .glb-emblem-coins { color: var(--text-muted); }
-  .glb-emblem i { position: absolute; width: 5px; height: 5px; border-radius: 50%; background: var(--green, #a8e77f); animation: glb-sparkle 1.8s ease-in-out infinite; }
-  .glb-emblem i:nth-child(2) { top: -8px; right: 2px; animation-delay: .3s; }
-  .glb-emblem i:nth-child(3) { bottom: 4px; left: -9px; animation-delay: .7s; }
-  .glb-emblem i:nth-child(4) { top: 10px; left: -10px; animation-delay: 1s; }
-  .glb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--border-soft); }
-  .glb-stats > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 14px 18px; }
-  .glb-stats > div + div { border-left: 1px solid var(--border-soft); }
-  .glb-stats span { overflow: hidden; color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .glb-stats strong { overflow: hidden; color: var(--text); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-  .glb-you { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 20px; }
-  .glb-you-main h2 { margin: 3px 0 1px; font-size: clamp(30px, 5vw, 46px); line-height: 1; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
-  .glb-you-main p { margin: 7px 0 3px; color: var(--text); font-size: 13px; }
-  .glb-you-main small { color: var(--text-muted); font-size: 11px; }
-  .glb-you-aside { display: flex; align-items: center; gap: 11px; }
-  .glb-you-aside > img { border-radius: 50%; object-fit: cover; }
-  .glb-you-aside > div { display: flex; flex-direction: column; gap: 4px; }
-  .glb-you-aside span { color: var(--text-muted); font-size: 11px; }
-  .glb-you-aside a { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-size: 12px; font-weight: 700; text-decoration: none; }
-  .glb-you-aside a:hover { color: var(--accent); }
-  .glb-list { list-style: none; margin: 0; padding: 0; counter-reset: none; }
-  .glb-list li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 66px; padding: 10px 19px; border-top: 1px solid var(--border-soft); animation: glb-row-in .38s ease both; }
-  .glb-list li:nth-child(2n) { animation-delay: 35ms; }
-  .glb-list li:nth-child(3n) { animation-delay: 70ms; }
-  .glb-list li.glb-row-you { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-  .glb-row-rank { display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 8px; color: var(--text-muted); font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
-  .glb-row-medal { background: color-mix(in srgb, var(--accent) 16%, var(--card)); color: var(--accent); }
-  .glb-row-avatar { flex: none; width: 42px; height: 42px; border-radius: 50%; object-fit: cover; background: var(--card-hover); }
-  .glb-row-fallback { display: grid; place-items: center; color: var(--text-muted); }
-  .glb-row-person { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
-  .glb-row-person strong { overflow: hidden; color: var(--text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-  .glb-row-person small { color: var(--text-muted); font-size: 11px; }
-  .glb-row-score { flex: none; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .glb-pages { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--border-soft); color: var(--text-muted); font-size: 11px; }
-  .glb-pages > div { display: flex; gap: 7px; }
-  .glb-pages a { display: inline-flex; align-items: center; gap: 5px; padding: 7px 10px; border: 1px solid var(--border-soft); border-radius: 9px; color: var(--text); font-weight: 650; text-decoration: none; }
-  .glb-pages a:hover { border-color: var(--border); background: var(--card-hover); }
-  .glb-empty { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 95px; color: var(--text-muted); font-size: 13px; }
-  .glb-empty :global(svg) { color: var(--text-muted); }
-  .glb-failure { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 35px 20px; text-align: center; }
-  .glb-failure-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 15px; background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-muted); }
-  .glb-failure h2, .glb-failure p { margin: 0; }
-  .glb-failure h2 { font-size: 17px; }
-  .glb-failure p { color: var(--text-muted); font-size: 13px; }
-  .glb-failure :global(.btn) { margin-top: 6px; }
-  @keyframes glb-rise { from { opacity: 0; transform: translateY(17px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-  @keyframes glb-row-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
-  @keyframes glb-emblem-in { from { opacity: 0; transform: translateX(-50%) translateY(12px) rotate(-24deg) scale(.65); } to { opacity: 1; transform: translateX(-50%) translateY(0) rotate(-8deg) scale(1); } }
-  @keyframes glb-float { 0%,100% { margin-bottom: 0; } 50% { margin-bottom: 7px; } }
-  @keyframes glb-sparkle { 0%,100% { opacity: .25; transform: scale(.65); } 50% { opacity: 1; transform: scale(1.3); } }
-  @media (max-width: 760px) {
-    .glb-head { align-items: stretch; }
-    .glb-tabs { align-self: start; max-width: 100%; overflow-x: auto; }
-    .glb-tabs a { flex: 1; justify-content: center; white-space: nowrap; }
-    .glb-podium { min-height: 285px; padding-inline: 7px; }
-    .glb-avatar-ring { width: 64px; height: 64px; }
-    .glb-place-1 .glb-avatar-ring { width: 78px; height: 78px; }
-    .glb-podium-step { min-height: 53px; }
-    .glb-place-1 .glb-podium-step { min-height: 75px; }
-    .glb-place-3 .glb-podium-step { min-height: 38px; }
-    .glb-stats > div { padding: 12px 10px; }
-    .glb-stats span { font-size: 10px; }
-    .glb-stats strong { font-size: 12px; }
-  }
-  @media (max-width: 480px) {
-    .glb-panel-title { padding-inline: 14px; }
-    .glb-refresh { display: none; }
-    .glb-podium { min-height: 255px; }
-    .glb-place-1 .glb-avatar-ring { width: 68px; height: 68px; }
-    .glb-avatar-ring { width: 56px; height: 56px; }
-    .glb-place-1 .glb-podium-step { min-height: 62px; }
-    .glb-podium-step { min-height: 43px; }
-    .glb-place-3 .glb-podium-step { min-height: 31px; }
-    .glb-name { max-width: 30vw; font-size: 11px; }
-    .glb-score { font-size: 11px; }
-    .glb-emblem { bottom: 25px; width: 40px; height: 40px; }
-    .glb-emblem :global(svg) { width: 23px; height: 23px; }
-    .glb-stats > div { padding: 10px 8px; }
-    .glb-stats span { font-size: 9px; }
-    .glb-stats strong { font-size: 10px; }
-    .glb-you { align-items: flex-start; flex-direction: column; padding: 16px; }
-    .glb-you-aside { align-self: flex-end; }
-    .glb-list li { gap: 8px; padding-inline: 12px; }
-    .glb-row-avatar { width: 36px; height: 36px; }
-    .glb-row-score { font-size: 11px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .glb-place, .glb-list li, .glb-emblem, .glb-emblem i { animation: none; opacity: 1; }
-  }
+  :global(.dme-content) { padding-inline:18px !important; }
+  @font-face { font-family:'GeistSans';src:url('/fonts/dash/geist-latin-wght-normal.woff2') format('woff2');font-style:normal;font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family:'GeistSans';src:url('/fonts/dash/geist-latin-ext-wght-normal.woff2') format('woff2');font-style:normal;font-weight:100 900;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  .glb { display:grid; gap:21px; width:100%;min-width:0;font-family:GeistSans,'Segoe UI',system-ui,sans-serif; }
+  .glb-head h1 { margin:0 0 4px; font-family:GeistSans,'Segoe UI',system-ui,sans-serif; font-size:20px; font-weight:600; line-height:1.4; letter-spacing:-.01em; }
+  .glb-head p { margin:0; color:var(--text-muted); font-size:13px; }
+  .glb-eyebrow { display:inline-flex; align-items:center; gap:6px; color:var(--text-muted); font-size:11px; font-weight:750; letter-spacing:.09em; text-transform:uppercase; }
+  .glb-eyebrow :global(svg) { color:var(--text-muted); }
+  .glb-overview { display:grid; grid-template-columns:minmax(0,2.03fr) minmax(285px,1fr); gap:14px; align-items:stretch; }
+  .glb-panel { min-width:0; padding:0; overflow:hidden; border:1px solid var(--border-soft); border-radius:17px; background:var(--card); }
+  .glb-panel-title { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:23px 18px 10px; }
+  .glb-podium-panel:has(.glb-place-rich) .glb-panel-title { padding-bottom:4px; }
+  .glb-panel-title h2 { margin:0; font:500 14px/1.4 GeistSans,'Segoe UI',system-ui,sans-serif; }
+  .glb-list-head h2 { margin:0; font:600 18px/1.4 GeistSans,'Segoe UI',system-ui,sans-serif; }
+  .glb-refresh,.glb-count { display:inline-flex; align-items:center; gap:6px; color:var(--text-muted); font-size:11.5px; }
+  .glb-podium-panel { position:relative; background:var(--card); }
+  .glb-podium { position:relative; display:block; min-height:389px; padding:0 clamp(8px,3vw,48px); overflow:hidden; }
+  .glb-podium:has(.glb-place-rich) { min-height:395px; }
+  .glb-place { position:absolute;z-index:1;bottom:0;display:flex;width:28%;min-width:0;flex-direction:column;align-items:center;opacity:0;animation:glb-rise .58s cubic-bezier(.16,1,.3,1) forwards; }
+  .glb-place-2 { left:2%;bottom:15px;animation-delay:70ms; }.glb-place-1 { left:36%;bottom:215px;width:28%;animation-delay:140ms; }.glb-place-3 { right:2%;bottom:15px;animation-delay:210ms; }
+  .glb-place-label { display:none; }
+  .glb-avatar-ring { position:relative; display:grid; place-items:center; width:72px;height:72px;margin-bottom:9px;border:3px solid color-mix(in srgb,var(--accent) 82%,var(--text));border-radius:50%;background:var(--card-hover);padding:3px;box-shadow:0 0 0 2px var(--accent-soft); }
+  .glb-place-1 .glb-avatar-ring { width:88px;height:88px;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft); }
+  .glb-avatar-ring img,.glb-avatar-fallback { display:grid;place-items:center;width:100%;height:100%;border-radius:50%;object-fit:cover;background:var(--card);color:var(--text-muted); }
+  .glb-name { max-width:100%;overflow:hidden;color:var(--text);font-size:15px;font-weight:600;text-overflow:ellipsis;white-space:nowrap; }
+  .glb-level { margin-top:3px;color:var(--text);font-size:22px;font-weight:700;line-height:1.1; }
+  .glb-score { margin-top:4px;color:var(--text-muted);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums; }
+  .glb-score small,.glb-row-score small { color:var(--text-muted);font-size:10px;font-weight:600; }
+  .glb-podium-step { display:grid;place-items:center;width:46%;min-height:92px;margin-top:14px;border:1px solid var(--border-soft);border-radius:12px;background:var(--card-hover);color:var(--text);font-size:24px;font-weight:750;box-shadow:inset 0 0 0 4px color-mix(in srgb,var(--border-soft) 45%,transparent); }
+  .glb-place-1 .glb-podium-step { display:none; }
+  .glb-place-2 .glb-podium-step { border-color:#c8d0dc;background:color-mix(in srgb,#c8d0dc 12%,var(--card-hover));color:#e1e6ee; }.glb-place-3 .glb-podium-step { border-color:#ca8953;background:color-mix(in srgb,#ca8953 14%,var(--card-hover));color:#e8ad78; }
+  .glb-rank-art { position:absolute;inset:0;pointer-events:none; }
+  .glb-keycap { position:absolute;z-index:4;left:50%;bottom:118px;display:grid;place-items:center;width:52px;height:52px;color:#f7fcff;font-size:23px;font-weight:850;line-height:1;transform:translateX(-50%);filter:drop-shadow(0 6px 4px #0006);animation:glb-key-eject 1.05s .34s cubic-bezier(.2,.82,.22,1.08) both,glb-key-hover 3.4s 1.4s ease-in-out infinite; }
+  .glb-keycap::before,.glb-keycap::after { content:'';position:absolute;clip-path:polygon(14% 2%,86% 2%,98% 14%,98% 86%,86% 98%,14% 98%,2% 86%,2% 14%); }
+  .glb-keycap::before { z-index:-1;inset:3px -3px -3px 4px;background:linear-gradient(145deg,#7372dc 0%,#554db6 55%,#363f99 100%); }
+  .glb-keycap::after { inset:0;background:linear-gradient(145deg,#54d6f5 0%,#35aaf4 29%,#3284eb 68%,#3d62da 100%);box-shadow:inset 0 1px 0 #c1f4ff; }
+  .glb-keycap span { position:relative;z-index:1;margin-top:-1px;color:#ffe2a0;font-size:inherit;font-weight:inherit;line-height:1;text-shadow:0 1px 2px #1458ad; }
+  .glb-rank-spark { position:absolute;z-index:5;left:calc(50% + 37px);bottom:157px;width:0;height:0;border-top:6px solid transparent;border-bottom:6px solid transparent;border-left:9px solid #3188ed;filter:drop-shadow(0 1px 1px #171a28);transform:rotate(-14deg);opacity:0;animation:glb-shard-launch .62s .5s cubic-bezier(.15,.75,.25,1) both; }.glb-rank-spark-b{left:calc(50% - 28px);bottom:114px;width:4px;height:4px;border:0;border-radius:50%;background:#6ed8ff;animation:glb-spark .36s .54s ease-out both}
+  .glb-keyboard-art { position:absolute;z-index:2;left:50%;bottom:20px;width:min(34%,224px);height:auto;overflow:visible;transform:translateX(-50%) rotate(-3deg);animation:glb-keyboard-in .42s .08s cubic-bezier(.2,.75,.25,1) both; }
+  .glb-keyboard-half { transform-box:fill-box;transform-origin:center; }.glb-keyboard-half-left { animation:glb-keyboard-break-left .72s .28s cubic-bezier(.2,.75,.24,1) both; }.glb-keyboard-half-right { animation:glb-keyboard-break-right .72s .28s cubic-bezier(.2,.75,.24,1) both; }
+  .glb-keyboard-body { fill:url(#glb-keyboard-shell);stroke:#0d0e11;stroke-width:4;stroke-linejoin:round; }.glb-keyboard-rim{fill:none;stroke:#383a40;stroke-width:2;stroke-linecap:round;opacity:.68}.glb-key{fill:url(#glb-key-surface);stroke:#1b1d21;stroke-width:2;transform-box:fill-box;transform-origin:center;animation:glb-key-drop .28s calc(.17s + var(--key-index)*.012s) cubic-bezier(.2,.8,.25,1) both}.glb-keyboard-seam{fill:none;stroke:#666970;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:.78}.glb-keyboard-crack{fill:#121317;stroke:#090a0c;stroke-width:1.3;stroke-linejoin:round;filter:drop-shadow(0 0 1px #08090b)}.glb-keyboard-plus{fill:none;stroke:#92949b;stroke-width:3;stroke-linecap:round;opacity:0;animation:glb-plus-pop .28s .55s ease-out forwards}.glb-keyboard-chip{fill:#3287ee;stroke:#68d9ff;stroke-width:1;stroke-linejoin:round;filter:drop-shadow(0 2px 2px #0008);opacity:0;transform-origin:center;animation:glb-chip-launch .5s .42s cubic-bezier(.18,.72,.2,1) both}.glb-keyboard-debris{fill:#555960;opacity:0;transform-origin:center;animation:glb-debris-fall .38s .48s cubic-bezier(.2,.7,.2,1) forwards}
+  .glb-place-rich.glb-place-1 { top:0;right:auto;bottom:0;left:32%;width:36%;padding-top:44px;border-radius:13px;background:color-mix(in srgb,var(--card-hover) 68%,transparent); }
+  .glb-place-rich.glb-place-2 { top:91px;right:auto;bottom:auto;left:5%;width:28%; }.glb-place-rich.glb-place-3 { top:104px;right:5%;bottom:auto;left:auto;width:28%; }
+  .glb-place-rich .glb-avatar-ring { width:64px;height:64px;margin-bottom:11px;border:0;padding:0;background:transparent;box-shadow:none; }
+  .glb-place-rich.glb-place-1 .glb-avatar-ring { width:80px;height:80px;margin-bottom:10px; }
+  .glb-place-rich .glb-avatar-ring img,.glb-place-rich .glb-avatar-fallback { background:var(--card); }
+  .glb-rich-crown { position:absolute;top:9px;left:50%;width:18px;height:18px;fill:#d58a43;stroke:#e8a85f;stroke-width:1.2;stroke-linejoin:round;transform:translateX(-50%);animation:glb-crown-pop .42s .15s cubic-bezier(.16,1,.3,1) both; }
+  .glb-place-rich .glb-name { font-size:14px;font-weight:500; }
+  .glb-place-rich.glb-place-1 .glb-name { font-size:15px; }
+  .glb-place-rich .glb-score { margin-top:4px;color:var(--text);font-size:20px;font-weight:700;line-height:1.15; }
+  .glb-place-rich.glb-place-1 .glb-score { font-size:24px; }
+  .glb-place-rich .glb-score-unit { margin-top:4px;color:var(--text-muted);font-size:13px;font-weight:400;line-height:1; }
+  .glb-coin-pile { display:block;flex:none;width:96px;height:auto;margin-top:19px;overflow:visible; }
+  .glb-place-rich.glb-place-1 .glb-coin-pile { margin-top:17px; }
+  .glb-coin-layer { opacity:0;translate:0 -18px;scale:.9;transform-box:fill-box;transform-origin:center;animation:glb-coin-land .56s calc(.16s + var(--coin-index)*.035s) cubic-bezier(.16,1,.3,1) both; }
+  .glb-coin-side { fill:#bd7415;stroke:#e9a930;stroke-width:1.3; }
+  .glb-coin-ridge { fill:none;stroke:#9d5b0d;stroke-width:1.2; }
+  .glb-coin-face { fill:#e4a329;stroke:#ffd76b;stroke-width:1.3; }
+  .glb-coin-inset { fill:none;stroke:#f9c853;stroke-width:1; }
+  .glb-coin-mark { overflow:visible;filter:drop-shadow(0 0 1px #a8620c); }
+  .glb-place-rich .glb-podium-step { display:grid;width:28px;min-height:28px;height:28px;margin-top:11px;border:1px solid transparent;border-radius:50%;background:color-mix(in srgb,#ca8953 14%,var(--card-hover));box-shadow:none;color:#e8ad78;font-size:13px;font-weight:700; }
+  .glb-place-rich.glb-place-1 .glb-podium-step { border-color:#e3b84f;background:color-mix(in srgb,#e3b84f 24%,var(--card-hover));color:#ffdc7b; }
+  .glb-place-rich.glb-place-2 .glb-podium-step { border-color:#c8d0dc;background:color-mix(in srgb,#c8d0dc 18%,var(--card-hover));color:#e1e6ee; }
+  .glb-place-rich.glb-place-3 .glb-podium-step { border-color:#ca8953;background:color-mix(in srgb,#ca8953 17%,var(--card-hover));color:#e8ad78; }
+  .glb-place-rich .glb-podium-step span { line-height:1; }
+  .glb-stats { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--border-soft); }
+  .glb-stats>div { display:flex;min-width:0;flex-direction:column;gap:5px;padding:17px 15px; }.glb-stats>div+div{border-left:1px solid var(--border-soft)}
+  .glb-stats span { overflow:hidden;color:var(--text-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap; }.glb-stats strong { overflow:hidden;color:var(--text);font-size:14px;text-overflow:ellipsis;white-space:nowrap; }
+  .glb-you { display:flex;min-height:100%;flex-direction:column;gap:15px;padding:16px 18px 18px; }
+  .glb-you-head { display:flex;align-items:center;justify-content:space-between;color:var(--text-muted);font-size:13px; }.glb-you-head img,.glb-you-fallback { flex:none;width:40px;height:40px;border:1px solid var(--border-soft);border-radius:50%;object-fit:cover;background:var(--card-hover); }
+  .glb-you-fallback { display:grid;place-items:center;color:var(--text-muted); }
+  .glb-you-rank { margin-top:6px; }.glb-you-rank h2 { margin:0;color:var(--text);font-family:GeistSans,'Segoe UI',system-ui,sans-serif;font-size:clamp(40px,3.5vw,48px);font-weight:700;line-height:1;letter-spacing:-.045em;font-variant-numeric:tabular-nums; }.glb-you-rank p { margin:5px 0 0;color:var(--text);font-size:13px; }.glb-you-rank small{display:block;margin-top:4px;color:var(--text-muted);font-size:12px}
+  .glb-level-next { display:flex;justify-content:space-between;gap:8px;color:var(--text-muted);font-size:12px; }
+  .glb-progress { height:8px;margin-top:29px;overflow:hidden;border-radius:9px;background:var(--card-hover); }.glb-progress span { display:block;height:100%;border-radius:inherit;background:var(--accent);transition:width .4s ease; }
+  .glb-level-next { margin-top:-7px; }
+  .glb-goals { display:grid; }.glb-goals>div{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--border-soft);color:var(--text-muted);font-size:12px}.glb-goals>div:last-child{border-bottom:1px solid var(--border-soft)}.glb-goals strong{color:var(--text);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .glb-you-note { display:flex;align-items:center;gap:9px;padding:10px 0;color:var(--text-muted);font-size:12px;line-height:1.4; }.glb-note-emoji{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--card-hover);font-size:17px}
+  .glb-privacy-link { display:flex;align-items:center;justify-content:center;gap:6px;min-height:80px;margin:auto -18px -18px;padding:0 18px;border-top:1px solid var(--border-soft);color:var(--text);font-size:12px;font-weight:650;text-decoration:none; }.glb-privacy-link:hover,.glb-you-head>a:hover{background:var(--card-hover);color:var(--accent)}
+  .glb-table-panel { margin-top:3px; }
+  .glb-list-head { display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 18px; }.glb-list-controls{display:flex;flex:none;align-items:center;gap:12px}.glb-search { display:flex;flex:0 0 255px;align-items:center;gap:8px;width:255px;padding:7px 11px;border:1px solid var(--border-soft);border-radius:10px;color:var(--text-muted);background:var(--bg-soft,var(--card)); }.glb-search input{width:100%;min-width:0;border:0;outline:0;color:var(--text);background:transparent;font:inherit;font-size:12px}.glb-search input::placeholder{color:var(--text-muted)}
+  .glb-range-tabs { position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;width:276px;flex:none;max-width:100%;margin:0;padding:4px;border:1px solid var(--border-soft);border-radius:11px;background:var(--bg-soft,var(--card));isolation:isolate; }
+  .glb-range-tabs::before { content:'';position:absolute;z-index:-1;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/4);border:1px solid color-mix(in srgb,var(--accent) 38%,var(--border-soft));border-radius:8px;background:var(--card-hover);box-shadow:0 0 0 2px var(--accent-soft),0 4px 12px color-mix(in srgb,var(--accent) 12%,transparent);transition:transform .18s cubic-bezier(.4,0,.2,1),box-shadow .18s ease; }
+  .glb-range-tabs:has(a:nth-child(2).active)::before{transform:translateX(100%)}.glb-range-tabs:has(a:nth-child(3).active)::before{transform:translateX(200%)}.glb-range-tabs:has(a:nth-child(4).active)::before{transform:translateX(300%)}
+  .glb-range-tabs a { position:relative;display:grid;place-items:center;min-width:0;min-height:28px;padding:5px 8px;border-radius:8px;color:var(--text-muted);font-size:11px;font-weight:700;text-align:center;text-decoration:none;white-space:nowrap;transition:color .15s cubic-bezier(.4,0,.2,1),transform .15s cubic-bezier(.4,0,.2,1); }.glb-range-tabs a:hover{color:var(--text);transform:translateY(-1px)}.glb-range-tabs a.active{color:var(--text);}
+  .glb-list { list-style:none;margin:0;padding:0;counter-reset:none; }.glb-list li { display:flex;align-items:center;gap:12px;min-width:0;min-height:65px;padding:9px 19px;border-top:1px solid var(--border-soft);animation:glb-row-in .34s cubic-bezier(.2,.75,.25,1) var(--row-delay,0ms) both; }.glb-list li.glb-row-you{background:color-mix(in srgb,var(--accent) 8%,transparent);box-shadow:inset 3px 0 var(--accent)}
+  .glb-row-rank { display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:8px;color:var(--text-muted);font-size:14px;font-weight:700;font-variant-numeric:tabular-nums; }.glb-row-medal{background:var(--card-hover);color:var(--text)}
+  .glb-row-avatar { flex:none;width:42px;height:42px;border-radius:50%;object-fit:cover;background:var(--card-hover); }.glb-row-fallback{display:grid;place-items:center;color:var(--text-muted)}
+  .glb-row-person { display:flex;flex:1;min-width:0;flex-direction:column;gap:3px; }.glb-row-person strong{display:flex;align-items:center;gap:8px;overflow:hidden;color:var(--text);font-size:14px;text-overflow:ellipsis;white-space:nowrap}.glb-row-person small{overflow:hidden;color:var(--text-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}.glb-row-person .glb-row-level{flex:none;padding:2px 6px;border-radius:5px;background:var(--card-hover);font-size:10px}.glb-row-score{flex:none;color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
+  .glb-pages { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid var(--border-soft);color:var(--text-muted);font-size:11px; }.glb-pages>div{display:flex;gap:7px}.glb-pages a{display:inline-flex;align-items:center;gap:5px;padding:7px 10px;border:1px solid var(--border-soft);border-radius:9px;color:var(--text);font-weight:650;text-decoration:none}.glb-pages a:hover{background:var(--card-hover)}
+  .glb-empty{display:flex;align-items:center;justify-content:center;gap:10px;min-height:95px;color:var(--text-muted);font-size:13px}.glb-empty :global(svg){color:var(--text-muted)}
+  .glb-failure{display:flex;flex-direction:column;align-items:center;gap:9px;padding:35px 20px;text-align:center}.glb-failure-icon{display:grid;place-items:center;width:48px;height:48px;border-radius:15px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-muted)}.glb-failure h2,.glb-failure p{margin:0}.glb-failure h2{font-size:17px}.glb-failure p{color:var(--text-muted);font-size:13px}.glb-failure :global(.btn){margin-top:6px}
+  [data-global-board][aria-busy="true"] .glb-retry :global(svg){animation:glb-spin .8s linear infinite}@keyframes glb-spin{to{transform:rotate(360deg)}}
+  @keyframes glb-rise{from{opacity:0;translate:0 22px;scale:.96}to{opacity:1;translate:0 0;scale:1}}@keyframes glb-row-in{from{opacity:0;translate:0 7px}to{opacity:1;translate:0 0}}@keyframes glb-key-eject{0%{opacity:0;translate:0 62px;scale:.42;rotate:14deg}25%{opacity:1;translate:-3px 36px;scale:.66;rotate:8deg}50%{opacity:1;translate:2px -11px;scale:1.06;rotate:-9deg}68%{translate:2px 4px;scale:.96;rotate:-3deg}84%{translate:-1px -3px;scale:1.02;rotate:-7deg}100%{opacity:1;translate:0 -2px;scale:1;rotate:-4deg}}@keyframes glb-key-hover{0%,100%{translate:0 -1px}50%{translate:0 -3px}}@keyframes glb-keyboard-in{0%{opacity:0;translate:0 13px;scale:.96}100%{opacity:1;translate:0 0;scale:1}}@keyframes glb-key-drop{0%{opacity:0;translate:0 -3px;scale:.8}100%{opacity:1;translate:0 0;scale:1}}@keyframes glb-crown-pop{0%{opacity:0;translate:-50% 7px;scale:.5}70%{opacity:1;translate:-50% -2px;scale:1.14}to{opacity:1;translate:-50% 0;scale:1}}@keyframes glb-coin-land{0%{opacity:0;translate:0 -18px;scale:.9}70%{opacity:1;translate:0 3px;scale:1.02}to{opacity:1;translate:0 0;scale:1}}@keyframes glb-spark{0%{opacity:0;scale:.2}55%{opacity:1;scale:1.4}100%{opacity:0;scale:.7}}@keyframes glb-shard-launch{0%{opacity:0;translate:-8px 11px;rotate:18deg;scale:.35}28%{opacity:1;scale:1}65%{opacity:1;translate:8px -12px;rotate:-15deg;scale:.9}100%{opacity:.92;translate:3px -1px;rotate:-10deg;scale:.82}}@keyframes glb-keyboard-break-left{0%,24%{transform:translate(0,0) rotate(0)}36%{transform:translate(-1px,0) rotate(-.2deg)}50%{transform:translate(-6px,1px) rotate(-1.5deg)}68%{transform:translate(-1px,0) rotate(.2deg)}84%{transform:translate(-3px,0) rotate(-.5deg)}100%{transform:translate(-2px,0) rotate(-.4deg)}}@keyframes glb-keyboard-break-right{0%,24%{transform:translate(0,0) rotate(0)}36%{transform:translate(1px,0) rotate(.2deg)}50%{transform:translate(6px,-1px) rotate(1.5deg)}68%{transform:translate(1px,0) rotate(-.2deg)}84%{transform:translate(3px,0) rotate(.5deg)}100%{transform:translate(2px,0) rotate(.4deg)}}@keyframes glb-chip-launch{0%{opacity:0;translate:0 0;rotate:0deg;scale:.4}25%{opacity:1}100%{opacity:0;translate:12px -18px;rotate:30deg;scale:.8}}@keyframes glb-plus-pop{0%{opacity:0;scale:.3}70%{opacity:1;scale:1.3}100%{opacity:.8;scale:1}}@keyframes glb-debris-fall{0%{opacity:0;translate:-1px -5px;rotate:-8deg}35%{opacity:1;translate:1px 2px;rotate:4deg}64%{translate:-1px -1px;rotate:-2deg}100%{opacity:.9;translate:0 0;rotate:0deg}}
+  @media(max-width:1200px){.glb{width:100%;margin-left:0}}
+  @media(max-width:900px){.glb-overview{grid-template-columns:minmax(0,1.4fr) minmax(250px,.85fr)}.glb-podium{min-height:380px;padding-inline:8px}.glb-stats>div{padding-inline:10px}}
+  @media(max-width:700px){.glb-overview{grid-template-columns:1fr}.glb-you{min-height:0}}
+  @media(max-width:880px){:global(.dme-content){padding-inline:14px !important}}
+  @media(max-width:480px){.glb{width:100%;margin-left:0;gap:13px}.glb-head h1{font-size:20px}.glb-head p{font-size:12px}.glb-panel-title{padding:18px 14px 10px}.glb-refresh{display:none}.glb-podium{min-height:310px;padding-inline:3px}.glb-place{width:31%}.glb-place-2{left:1%;bottom:14px}.glb-place-3{right:1%;bottom:14px}.glb-place-1{left:34.5%;bottom:174px;width:31%}.glb-avatar-ring{width:56px;height:56px}.glb-place-1 .glb-avatar-ring{width:68px;height:68px}.glb-name{max-width:28vw;font-size:12px}.glb-level{font-size:16px}.glb-score{font-size:11px}.glb-podium-step{width:86%;min-height:48px;margin-top:14px;font-size:20px}.glb-keycap{bottom:90px;width:38px;height:38px;font-size:19px}.glb-keyboard-art{bottom:0;width:45%}.glb-stats>div{padding:10px 7px}.glb-stats span{font-size:9px}.glb-stats strong{font-size:10px}.glb-list-head{align-items:stretch;flex-direction:column;padding:14px}.glb-list-controls{align-items:stretch;flex-direction:column}.glb-search{width:100%;max-width:none;flex:1 1 auto}.glb-range-tabs{width:100%;grid-template-columns:repeat(4,minmax(0,1fr))}.glb-range-tabs a{min-width:0;padding-inline:5px}.glb-list li{gap:8px;padding-inline:11px}.glb-row-avatar{width:36px;height:36px}.glb-row-score{font-size:11px}.glb-you{padding:14px}.glb-privacy-link{min-height:64px;margin-inline:-14px;margin-bottom:-14px}.glb-pages{padding-inline:12px}}
+  @media(prefers-reduced-motion:reduce){.glb-place,.glb-list li,.glb-keycap,.glb-keyboard-art,.glb-keyboard-half,.glb-rank-art span,.glb-rank-art :global(svg),.glb-rank-spark,.glb-key,.glb-coin-layer,.glb-rich-crown,.glb-keyboard-crack-line,.glb-keyboard-plus,.glb-keyboard-chip,.glb-keyboard-debris{animation:none;opacity:1;stroke-dashoffset:0}.glb-range-tabs::before{transition:none}.glb-range-tabs a{transition:none}.glb-progress span{transition:none}}
 </style>
 
 <script>
+if (!(window as any).__pettoGlobalBoardNavBound) {
+  (window as any).__pettoGlobalBoardNavBound = true;
+  document.addEventListener('click', async (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const link = target.closest<HTMLAnchorElement>('.glb-range-tabs a[href], .glb-pages a[href]');
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const currentBoard = link.closest<HTMLElement>('[data-global-board]');
+    const currentList = currentBoard?.querySelector<HTMLElement>('.glb-list');
+    const currentPages = currentBoard?.querySelector<HTMLElement>('.glb-pages');
+    if (!currentBoard || !currentList || !currentPages) return;
+    const url = new URL(link.href, window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== window.location.pathname || url.search === window.location.search) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const oldActive = currentBoard.querySelector<HTMLAnchorElement>('.glb-range-tabs a.active');
+    const requestId = String((Number(currentBoard.dataset.rangeRequest) || 0) + 1);
+    currentBoard.dataset.rangeRequest = requestId;
+    const requestedPage = Number(url.searchParams.get('page') || '1');
+    currentBoard.querySelectorAll<HTMLAnchorElement>('.glb-range-tabs a').forEach((tab) => {
+      const tabPage = Number(new URL(tab.href, window.location.href).searchParams.get('page') || '1');
+      tab.classList.toggle('active', tabPage === requestedPage);
+      if (tabPage === requestedPage) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+    });
+    currentBoard.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'text/html', 'X-Dash-Partial': '1' } });
+      if (!response.ok) throw new Error('The leaderboard page could not be loaded.');
+      const html = await response.text();
+      if (currentBoard.dataset.rangeRequest !== requestId) return;
+      const parsed = new DOMParser().parseFromString(html, 'text/html');
+      const freshBoard = parsed.querySelector<HTMLElement>('[data-global-board]');
+      const freshList = freshBoard?.querySelector<HTMLElement>('.glb-list');
+      const freshPages = freshBoard?.querySelector<HTMLElement>('.glb-pages');
+      if (!freshList || !freshPages) throw new Error('The leaderboard content was missing.');
+      currentList.replaceWith(freshList);
+      currentPages.replaceWith(freshPages);
+      history.pushState({ dmeAjax: true }, '', url.pathname + url.search + url.hash);
+    } catch {
+      if (currentBoard.dataset.rangeRequest !== requestId) return;
+      currentBoard.querySelectorAll<HTMLAnchorElement>('.glb-range-tabs a').forEach((tab) => {
+        const selected = tab === oldActive;
+        tab.classList.toggle('active', selected);
+        if (selected) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+      });
+    } finally {
+      if (currentBoard.dataset.rangeRequest === requestId) currentBoard.removeAttribute('aria-busy');
+    }
+  }, true);
+}
+
+document.addEventListener('input', (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.matches('[data-global-board-search]')) return;
+  const board = input.closest<HTMLElement>('[data-global-board]');
+  board?.querySelectorAll<HTMLElement>('[data-board-search]').forEach((row) => {
+    row.hidden = !row.dataset.boardSearch?.includes(input.value.trim().toLocaleLowerCase());
+  });
+});
+
 document.addEventListener('click', async (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -268,15 +373,11 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   const current = button.closest<HTMLElement>('[data-global-board]');
   if (!current || current.dataset.loading === 'true') return;
-
   current.dataset.loading = 'true';
   current.setAttribute('aria-busy', 'true');
   button.disabled = true;
   try {
-    const response = await fetch(window.location.href, {
-      cache: 'no-store',
-      headers: { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
-    });
+    const response = await fetch(window.location.href, { cache: 'no-store', headers: { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' } });
     if (!response.ok) throw new Error('The leaderboard request failed.');
     const html = await response.text();
     const parsed = new DOMParser().parseFromString(html, 'text/html');

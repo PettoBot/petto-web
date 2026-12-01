@@ -23,7 +23,39 @@ const look = userCardData(user);
     const el = document.querySelector<HTMLElement>('[data-dp-bot]');
     return { botName: el?.dataset.name || defaultContext.botName, botIcon: el?.dataset.icon || defaultContext.botIcon };
   };
-  const context = () => ({ ...defaultContext, ...bot(), t: translate, serverName: document.querySelector('.sh-guild .sh-name strong')?.textContent?.trim() || defaultContext.serverName });
+  const me = () => document.querySelector<HTMLElement>('[data-dp-me]');
+  const context = () => {
+    const member = me();
+    return {
+      ...defaultContext,
+      ...bot(),
+      userName: member?.dataset.name || defaultContext.userName,
+      userAvatar: member?.dataset.avatar || defaultContext.userAvatar,
+      t: translate,
+      serverName: document.querySelector('.sh-guild .sh-name strong')?.textContent?.trim() || defaultContext.serverName,
+    };
+  };
+
+  // The small chat cards used by dashboard sections share this renderer too:
+  // show the bot as configured in this server, and the signed-in member as the sender.
+  function syncChatIdentities(root: ParentNode = document) {
+    const identity = bot();
+    root.querySelectorAll<HTMLElement>('.am-msg-bot').forEach((name) => {
+      const text = [...name.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+      if (text) text.textContent = identity.botName;
+      else name.insertBefore(document.createTextNode(identity.botName), name.firstChild);
+      const avatar = name.closest('.am-msg')?.querySelector<HTMLImageElement>('img.am-av:not(.am-av-member)');
+      if (avatar && avatar.getAttribute('src') !== identity.botIcon) avatar.src = identity.botIcon;
+    });
+    const member = me();
+    if (!member) return;
+    const memberName = member.dataset.name || defaultContext.userName;
+    const memberAvatar = member.dataset.avatar || defaultContext.userAvatar;
+    root.querySelectorAll<HTMLElement>('[data-dp-member-name]').forEach((name) => { name.textContent = memberName; });
+    root.querySelectorAll<HTMLImageElement>('img[data-dp-member-avatar]').forEach((avatar) => {
+      if (avatar.getAttribute('src') !== memberAvatar) avatar.src = memberAvatar;
+    });
+  }
 
   const templates = new Map<string, Promise<PreviewMessage | null>>();
   function loadTemplate(name: string): Promise<PreviewMessage | null> {
@@ -221,6 +253,7 @@ const look = userCardData(user);
   }, true);
 
   function scan() {
+    syncChatIdentities();
     paintCards();
     document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-dp]').forEach(refreshText);
     document.querySelectorAll<HTMLSelectElement>('select[data-dp-template-only]').forEach(refreshTemplateOnly);
@@ -247,7 +280,7 @@ const look = userCardData(user);
   const own = (node: Node) => node instanceof Element && (node.classList.contains('dp-slot') || node.closest('.dp-slot') !== null);
   const needsScan = (mutation: MutationRecord) =>
     !own(mutation.target)
-    && [...mutation.addedNodes].some((node) => node instanceof Element && !own(node) && (node.matches('[data-dp], [data-cp], select[data-dp-template-only]') || node.querySelector('[data-dp], [data-cp], select[data-dp-template-only]')));
+    && [...mutation.addedNodes].some((node) => node instanceof Element && !own(node) && (node.matches('[data-dp], [data-cp], select[data-dp-template-only], .am-msg-bot, [data-dp-member-name]') || node.querySelector('[data-dp], [data-cp], select[data-dp-template-only], .am-msg-bot, [data-dp-member-name]')));
   new MutationObserver((mutations) => {
     if (!mutations.some(needsScan)) return;
     window.clearTimeout(timer);

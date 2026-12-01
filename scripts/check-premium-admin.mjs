@@ -5,8 +5,9 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const bundled = await build({
   entryPoints: [`${root}src/utils/premiumAdmin.ts`], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent',
   plugins: [{

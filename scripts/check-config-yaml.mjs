@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const bundled = await build({ entryPoints: [`${root}src/utils/configYamlRender.ts`], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' });
 const mod = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 const { SECTIONS, renderConfigYaml, columnsOf } = mod;

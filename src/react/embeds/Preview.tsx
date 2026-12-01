@@ -2,18 +2,18 @@ import type { TemplateData } from './types';
 import { renderMessage, defaultContext } from '../../utils/discordPreview';
 import { t } from './t';
 
-interface Props { data: TemplateData; cardImage?: string; cardPending?: boolean; botName: string; botIcon: string; userAvatarUrl: string; guildIconUrl: string; serverName: string }
+interface Props { data: TemplateData; cardImage?: string; cardPending?: boolean; botName: string; botIcon: string; userName: string; userAvatarUrl: string; guildIconUrl: string; serverName: string }
 
 // The same renderer the rest of the dashboard uses, so the builder shows variables filled in with
 // sample values, custom emojis, mentions and links the way the message will look in the channel.
-export default function Preview({ data, cardImage, cardPending, botName, botIcon, userAvatarUrl, guildIconUrl, serverName }: Props) {
+export default function Preview({ data, cardImage, cardPending, botName, botIcon, userName, userAvatarUrl, guildIconUrl, serverName }: Props) {
   const html = renderMessage(
     {
       content: data.content,
       embeds: data.embeds.map((e, i) => ({ ...e, footer: e.footer, image: cardImage && i === 0 && data.card?.placement !== 'attachment' ? cardImage : e.image })),
       buttons: data.buttons,
     },
-    { ...defaultContext, botName, botIcon, userAvatar: userAvatarUrl, serverIcon: guildIconUrl, serverName, t },
+    { ...defaultContext, botName, botIcon, userName, userAvatar: userAvatarUrl, serverIcon: guildIconUrl, serverName, t },
   );
 
   return (

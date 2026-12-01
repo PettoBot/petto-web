@@ -199,7 +199,9 @@ export async function queryDirect<T = Record<string, unknown>>(text: string, val
   const db = getPool();
   if (!db || blocked()) return null;
   try {
-    return (await db.query(text, values)).rows as T[];
+    const rows = (await db.query(text, values)).rows as T[];
+    markReachable();
+    return rows;
   } catch (error) {
     if (isConnectionError(error)) markUnreachable(error);
     else console.warn('[direct-db] aggregate read failed, using the bot API:', (error as Error)?.message);
@@ -217,6 +219,7 @@ export async function probeDirect(): Promise<{ configured: boolean; ok: boolean;
   const started = Date.now();
   try {
     await db.query('select updated_at from bot_host limit 1');
+    markReachable();
     return { configured: true, ok: true, ms: Date.now() - started };
   } catch (error) {
     if (isConnectionError(error)) markUnreachable(error);
@@ -248,12 +251,20 @@ function isConnectionError(error: unknown): boolean {
 // While the database cannot be reached, requests go straight to the bot API for a short while instead of each one waiting for the
 // connection to fail first.
 const BREAKER_MS = 30_000;
+const BREAKER_MAX_MS = 5 * 60_000;
 let blockedUntil = 0;
+let breakerFailures = 0;
 const blocked = () => Date.now() < blockedUntil;
 const markUnreachable = (error: unknown) => {
-  blockedUntil = Date.now() + BREAKER_MS;
-  console.warn('[direct-db] not reachable, using the bot API for the next', BREAKER_MS / 1000, 'seconds:', (error as Error)?.message);
+  // A burst of requests can all fail together. Only the first failure opens the breaker and logs;
+  // failures from requests already in flight must not extend the cooldown or flood the console.
+  if (blocked()) return;
+  breakerFailures += 1;
+  const cooldownMs = Math.min(BREAKER_MAX_MS, BREAKER_MS * 2 ** Math.min(breakerFailures - 1, 4));
+  blockedUntil = Date.now() + cooldownMs;
+  console.warn('[direct-db] not reachable, using the bot API for the next', Math.ceil(cooldownMs / 1000), 'seconds:', (error as Error)?.message);
 };
+const markReachable = () => { breakerFailures = 0; blockedUntil = 0; };
 
 // The driver sends a JavaScript array as a PostgreSQL array, which a json or jsonb column refuses, so arrays for those columns go as JSON
 // (the bot's API does the same). The column types are read once per table.
@@ -363,6 +374,7 @@ async function writeDirect(target: string, method: 'POST' | 'PATCH' | 'DELETE', 
     const headers: Record<string, string> = { 'content-type': 'application/json', 'x-petto-source': 'database' };
     try {
       const result = await client.query(write.text, write.values);
+      markReachable();
       void announceWrite(table, body, url).catch(() => {});
       if (!write.representation) return new Response(null, { status: method === 'POST' ? 201 : 204, headers });
       return new Response(JSON.stringify(result.rows), { status: method === 'POST' ? 201 : 200, headers });
@@ -412,6 +424,7 @@ export function installDirectDatabase(): void {
             const head = method === 'HEAD';
             const built = build(table, url.searchParams, { countExact, head, range });
             const result = await getPool()!.query(built.text, built.values);
+            markReachable();
             let rows: any[] = result.rows;
             let total: number | null = null;
             if (built.countOnly) { total = Number(result.rows[0]?.count || 0); rows = []; }

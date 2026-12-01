@@ -3,8 +3,9 @@
 // bounded, and a slow page says where its time went in the log of the host.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const layout = readFileSync(`${root}src/components/DashGuildLayout.astro`, 'utf8');
 assert.ok(/results\.every\(Boolean\)/.test(layout), 'the stylesheets of a page are all counted: one that failed or is late makes the whole answer "not ready"');
 assert.ok(/function \(stylesReady\) \{\s*if \(!stylesReady\) return false;/.test(layout), 'a page whose styles are not ready is not drawn bare: swapContent says no, and the callers open the page the normal way');

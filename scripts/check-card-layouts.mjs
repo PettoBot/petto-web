@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const out = await build({ entryPoints: [`${root}src/react/cards/basicLayers.ts`], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' });
 const layouts = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 const { PRESETS, RANK_PRESETS, BASIC_DEFAULTS, RANK_DEFAULTS, buildBasicLayers } = layouts;
