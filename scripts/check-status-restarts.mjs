@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'petto-status-'));
 try {
   const outfile = join(dir, 'statusMonitor.mjs');
   await build({
-    entryPoints: [new URL('../src/utils/statusMonitor.ts', import.meta.url).pathname], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent',
+    entryPoints: [fileURLToPath(new URL('../src/utils/statusMonitor.ts', import.meta.url))], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent',
     define: { __DIRECT_DB__: 'false' },
   });
   process.env.PETTO_BOT_API_URL = 'http://database.test';

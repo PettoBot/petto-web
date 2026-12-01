@@ -8,6 +8,7 @@ import DashFormKit from './DashFormKit.astro';
 import DashSettingsKit from './DashSettingsKit.astro';
 import DashStatTiles from './DashStatTiles.astro';
 import EmojiPicker from './EmojiPicker.astro';
+import ColorPicker from './ColorPicker.astro';
 
 import { getDashLang, makeT } from '../i18n/dash';
 import { FREE_LIMITS, PREMIUM_LIMITS, planLimits } from '../utils/planLimits';
@@ -36,12 +37,22 @@ interface Ended { id: number; prize: string; winnersCount: number; endsAt: strin
 interface PresetRole { roleId: string; entries: number; claimTimeMs: number; entriesStack: boolean; claimTimeStack: boolean; }
 interface PresetLevel { source: string; level: number; entries: number; }
 interface Preset { id: number; name: string; roles: PresetRole[]; minLevel?: number; minVoiceLevel?: number; levels?: PresetLevel[]; }
+interface GiveawayLogSetting {
+  event: string;
+  enabled: boolean;
+  destinationType: 'channel' | 'webhook';
+  channelId: string;
+  hasWebhookUrl: boolean;
+  color: string;
+}
+interface GiveawayBlacklistEntry { user_id: string; reason: string | null; added_by: string | null; added_at: string; }
 
 interface Props {
   user: { username: string; avatar: string | null };
   guildId: string;
   guildName: string;
   guildIcon: string;
+  botIdentity?: { name: string; icon: string | null } | null;
   config: Config;
   active: Active[];
   ended?: Ended[];
@@ -53,13 +64,26 @@ interface Props {
   embedTemplateNames: string[];
   premiumActive: boolean;
   saved: boolean;
+  giveawayLogSettings?: GiveawayLogSetting[];
+  giveawayLogDefaultChannelId?: string;
+  giveawayLogsUnavailable?: boolean;
+  giveawayBlacklist?: GiveawayBlacklistEntry[];
   section?: string;
 }
-const { user, guildId, guildName, guildIcon, config, active, ended = [], channels = [], giveawayError = null, giveawayNote = null, presets, roles, embedTemplateNames, premiumActive, saved, section } = Astro.props;
+const { user, guildId, guildName, guildIcon, botIdentity = null, config, active, ended = [], channels = [], giveawayError = null, giveawayNote = null, presets, roles, embedTemplateNames, premiumActive, saved, giveawayLogSettings = [], giveawayLogDefaultChannelId = '', giveawayLogsUnavailable = false, giveawayBlacklist = [], section } = Astro.props;
 
-const sectionMeta: Record<string, string> = { settings: dt('Giveaway settings'), presets: dt('Bonus-entry presets'), active: dt('Running giveaways') };
+const sectionMeta: Record<string, string> = { settings: dt('Giveaway settings'), presets: dt('Bonus-entry presets'), active: dt('Running giveaways'), blacklist: dt('Giveaway blacklist'), logs: dt('Giveaway logs') };
 const selectedSection = sectionMeta[section ?? ''] ? section ?? '' : 'settings';
 const selectedTitle = sectionMeta[selectedSection];
+const logEventNames: Record<string, string> = {
+  created: dt('Giveaway created'), ended: dt('Giveaway ended'), rerolled: dt('Giveaway rerolled'), started: dt('Giveaway started'),
+  deleted: dt('Giveaway deleted'), edited: dt('Giveaway edited'), blacklist_added: dt('Member added to giveaway blacklist'), blacklist_removed: dt('Member removed from giveaway blacklist'),
+};
+const logEventDescriptions: Record<string, string> = {
+  created: dt('A new giveaway message is created.'), ended: dt('The draw finishes, with or without entries.'), rerolled: dt('New winner(s) are drawn for an ended giveaway.'), started: dt('A giveaway opens for entries.'),
+  deleted: dt('A giveaway is removed before or after its draw.'), edited: dt('The prize, winner count or end time changes.'), blacklist_added: dt('A member is blocked from entering giveaways.'), blacklist_removed: dt('A member is allowed to enter giveaways again.'),
+};
+const logSettingFor = (event: string) => giveawayLogSettings.find((item) => item.event === event) ?? { event, enabled: false, destinationType: 'channel' as const, channelId: '', hasWebhookUrl: false, color: '#5865f2' };
 
 function roleName(id: string) {
   return roles.find((r) => r.id === id)?.name ?? id;
@@ -73,11 +97,25 @@ function formatDuration(ms: number) {
 const giveawayPresetLimit = planLimits(premiumActive).giveawayPresets;
 const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
 ---
-<DashGuildLayout guildId={guildId} guildName={guildName} guildIcon={guildIcon} user={user} active={selectedSection === 'settings' ? 'giveaways' : `giveaways-${selectedSection}`} pageTitle={selectedTitle}>
+<DashGuildLayout guildId={guildId} guildName={guildName} guildIcon={guildIcon} user={user} active="giveaways" pageTitle={selectedTitle}>
   <DashFormKit />
   <DashSettingsKit />
   <h1>{selectedTitle}</h1>
-  <div class="gw-discord-note"><Icon name="ph:info-fill" width="15" height="15" /><span>{dt('Start one here, in Running now, or in Discord with')} <code>{dt('/giveaway start')}</code>{dt('. This page also manages their settings, messages, designs, and presets.')}</span></div>
+  <nav class="gw-tabs" role="tablist" aria-label={dt('Giveaway sections')}>
+    {([
+      ['settings', dt('Settings'), 'ph:gear-fill'],
+      ['active', dt('Giveaways'), 'ph:gift-fill'],
+      ['presets', dt('Bonus entries'), 'ph:star-fill'],
+      ['blacklist', dt('Blacklist'), 'ph:prohibit-fill'],
+      ['logs', dt('Logs'), 'ph:scroll-fill'],
+    ] as const).map(([key, label, icon]) => (
+      <a role="tab" aria-current={selectedSection === key ? 'page' : undefined} aria-selected={selectedSection === key ? 'true' : 'false'} href={`/dash/guild/${guildId}/giveaways?section=${key}`} class:list={['gw-tab', { active: selectedSection === key }]}>
+        <Icon name={icon} width="14" height="14" />{label}
+        {key === 'active' && active.length > 0 && <span class="gw-tab-count">{active.length}</span>}
+      </a>
+    ))}
+  </nav>
+  <div class="gw-discord-note"><Icon name="ph:info-fill" width="15" height="15" /><span>{dt('Start one from the Giveaways tab or in Discord with')} <code>{dt('/giveaway start')}</code>{dt('. Use the tabs above to manage settings, messages, designs, bonus presets, the blacklist, and logs.')}</span></div>
 
   {selectedSection === 'active' && <DashStatTiles tiles={[
     { label: dt('Running now'), value: active.length, tone: 'joins' },
@@ -225,6 +263,113 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
 
     <div class="dfx-foot"><button type="submit" class="btn btn-accent btn-sm">{dt('Save changes')}</button></div>
   </form>
+  )}
+
+  {selectedSection === 'blacklist' && (
+    <div class="gwx-page gw-blacklist-page">
+      <div class="gwx-head"><h2>{dt('Giveaway blacklist')} <span class="gwx-count">{giveawayBlacklist.length}</span></h2><p>{dt('Members in this list cannot join any giveaway in this server. Removing a member lets them enter future giveaways again.')}</p></div>
+      {giveawayBlacklist.length === 0 ? <p class="gwx-empty"><Icon name="ph:prohibit-fill" width="17" height="17" />{dt('No members are blocked.')}</p> : (
+        <div class="gw-blacklist-list">
+          {giveawayBlacklist.map((entry) => (
+            <div class="gw-blacklist-row">
+              <span class="gw-blacklist-avatar"><Icon name="ph:user-fill" width="16" height="16" /></span>
+              <span class="gw-blacklist-details"><b>{entry.user_id}</b><small>{entry.reason || dt('No reason provided.')}</small></span>
+              <form method="POST" data-no-dirty><input type="hidden" name="action" value="remove_blacklist_user" /><input type="hidden" name="target_user_id" value={entry.user_id} /><button class="gw-text-btn" type="submit" data-confirm={dt('Remove this member from the giveaway blacklist?')}><Icon name="ph:arrow-u-up-left-fill" width="13" height="13" />{dt('Allow')}</button></form>
+            </div>
+          ))}
+        </div>
+      )}
+      <form method="POST" class="gw-blacklist-add" data-no-dirty>
+        <input type="hidden" name="action" value="add_blacklist_user" />
+        <div class="dfx-sec-head"><h2><Icon name="ph:user-minus-fill" width="15" height="15" />{dt('Block a member')}</h2><p>{dt('Paste the member ID. They will be stopped from entering all current and future giveaways in this server.')}</p></div>
+        <div class="gw-blacklist-form-grid">
+          <div class="dfx-field"><label>{dt('Discord user ID')}</label><input name="target_user_id" required inputmode="numeric" pattern="[0-9]{15,25}" maxlength="25" placeholder="123456789012345678" autocomplete="off" /></div>
+          <div class="dfx-field"><label>{dt('Reason (optional)')}</label><input name="reason" maxlength="300" placeholder={dt('Why this member is blocked')} /></div>
+          <button type="submit" class="btn btn-accent btn-sm"><Icon name="ph:plus-bold" width="13" height="13" />{dt('Block member')}</button>
+        </div>
+      </form>
+    </div>
+  )}
+
+  {selectedSection === 'logs' && giveawayLogsUnavailable && <div class="gw-error"><Icon name="ph:warning-fill" width="15" height="15" />{dt('Could not load giveaway log settings. Refresh the page to try again.')}</div>}
+  {selectedSection === 'logs' && !giveawayLogsUnavailable && (
+    <form method="POST" class="dfx-form gw-log-form">
+      <input type="hidden" name="action" value="save_giveaway_logs" />
+      <section class="dfx-sec gw-log-default">
+        <div class="dfx-sec-head"><h2>{dt('Default destination')}</h2><p>{dt('Use this channel for giveaway events that do not have their own channel selected.')}</p></div>
+        <div class="dfx-field gw-default-channel">
+          <label for="gw-log-default-channel">{dt('Send all to')}</label>
+          <select id="gw-log-default-channel" name="default_channel_id">
+            <option value="">{dt('Choose a channel')}</option>
+            {channels.map((channel) => <option value={channel.id} selected={channel.id === giveawayLogDefaultChannelId}># {channel.name}</option>)}
+          </select>
+        </div>
+      </section>
+      <section class="dfx-sec gw-log-list">
+        <div class="dfx-sec-head"><h2>{dt('Giveaway events')}</h2><p>{dt('Choose which events Petto records. Each event can use the default channel, another channel, or a Discord webhook.')}</p></div>
+        {(['created', 'ended', 'rerolled', 'started', 'deleted', 'edited', 'blacklist_added', 'blacklist_removed'] as const).map((event) => {
+          const setting = logSettingFor(event);
+          return (
+            <article class="gw-log-card" data-gw-log-card={event}>
+              <header class="gw-log-card-head">
+                <div class="gw-log-card-title"><span class="gw-log-icon"><Icon name="ph:scroll-fill" width="15" height="15" /></span><span><b>{logEventNames[event]}</b><small>{logEventDescriptions[event]}</small></span></div>
+                <label class="gw-log-switch sx-toggle-only" data-on={dt('On')} data-off={dt('Off')}><span>{setting.enabled ? dt('On') : dt('Off')}</span><input type="checkbox" name={`${event}_enabled`} checked={setting.enabled} aria-label={`${logEventNames[event]}: ${dt('Enable log')}`} /><i class="sx-toggle" aria-hidden="true"></i></label>
+              </header>
+              <details class="dfx-acc gw-log-details" open={setting.enabled}>
+                <summary><span class="dfx-acc-title"><b>{dt('Log appearance and destination')}</b><em>{setting.destinationType === 'webhook' ? dt('Discord webhook') : setting.channelId ? `#${channels.find((channel) => channel.id === setting.channelId)?.name ?? dt('Selected channel')}` : dt('Default channel')}</em></span><svg class="dfx-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></summary>
+                <div class="dfx-acc-body gw-log-config">
+                  <div class="dfx-field gw-log-destination">
+                    <span class="dfx-label">{dt('Destination')}</span>
+                    <div class="dfx-chips">
+                      <label class="dfx-chip"><input type="radio" name={`${event}_destination_type`} value="channel" checked={setting.destinationType === 'channel'} />{dt('Channel')}</label>
+                      <label class="dfx-chip"><input type="radio" name={`${event}_destination_type`} value="webhook" checked={setting.destinationType === 'webhook'} />{dt('Webhook')}</label>
+                    </div>
+                  </div>
+                  <div class="dfx-field gw-log-channel" data-gw-log-channel>
+                    <label>{dt('Channel')}</label>
+                    <select name={`${event}_channel_id`}>
+                      <option value="">{dt('Use the default destination')}</option>
+                      {channels.map((channel) => <option value={channel.id} selected={channel.id === setting.channelId}># {channel.name}</option>)}
+                    </select>
+                    <span class="dfx-hint">{dt('Leave empty to use the channel above.')}</span>
+                  </div>
+                  <div class="dfx-field gw-log-webhook" data-gw-log-webhook hidden>
+                    <label>{dt('Discord webhook URL')}</label>
+                    <input type="url" name={`${event}_webhook_url`} placeholder={setting.hasWebhookUrl ? dt('A webhook is saved. Leave blank to keep it.') : 'https://discord.com/api/webhooks/...'} autocomplete="off" />
+                    <span class="dfx-hint">{dt('Only Discord webhook URLs are accepted. The URL is kept private and is never shown after saving.')}</span>
+                  </div>
+                  <div class="dfx-field gw-log-color">
+                    <label>{dt('Embed color')}</label>
+                    <div class="gw-log-color-control"><ColorPicker name={`${event}_color`} value={setting.color} label={dt('Embed color')} /></div>
+                  </div>
+                  <div class="gw-log-preview" style={`--gw-log-preview-color:${setting.color}`}>
+                    <div class="gw-log-preview-brand">
+                      <img class="gw-log-preview-avatar" data-gw-preview-avatar data-fallback="/assets/bot-avatar.png" src={botIdentity?.icon || '/assets/bot-avatar.png'} alt="" loading="lazy" />
+                      <b data-gw-preview-name>{botIdentity?.name || 'Petto'}</b><span class="gw-log-app">APP</span><small>{dt('just now')}</small>
+                    </div>
+                    <div class="gw-log-preview-embed">
+                      <b class="gw-log-preview-title"><span aria-hidden="true">{event === 'ended' ? '🎉' : event === 'rerolled' ? '🔄' : event === 'deleted' ? '🗑️' : event === 'blacklist_added' ? '🚫' : event === 'blacklist_removed' ? '✅' : '🎁'}</span>{logEventNames[event]}</b>
+                      <p class="gw-log-preview-description">{dt('Prize')}: <strong>Discord Nitro</strong></p>
+                      <hr />
+                      <b class="gw-log-preview-section">{dt('Giveaway details')}</b>
+                      <div class="gw-log-preview-fields">
+                        <span><small>{dt('Winners')}</small><b>1</b></span>
+                        <span><small>{dt('Channel')}</small><b>#giveaways</b></span>
+                        <span><small>{dt('Prize')}</small><b>Discord Nitro</b></span>
+                        <span><small>{dt('Message link')}</small><b class="gw-log-preview-link">{dt('Jump to message')} ↗</b></span>
+                      </div>
+                      <hr />
+                      <small class="gw-log-preview-footer">{dt('Giveaway logs')} · {logEventNames[event]} · {dt('just now')}</small>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </article>
+          );
+        })}
+      </section>
+      <div class="dfx-foot"><button type="submit" class="btn btn-accent btn-sm"><Icon name="ph:check-bold" width="13" height="13" />{dt('Save log settings')}</button></div>
+    </form>
   )}
 
   {selectedSection === 'presets' && (
@@ -420,6 +565,7 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
               {g.messageId && g.channelId && <a class="gw-link" href={`https://discord.com/channels/${guildId}/${g.channelId}/${g.messageId}`} target="_blank" rel="noopener"><Icon name="ph:arrow-square-out" width="13" height="13" />{dt('Open in Discord')}</a>}
               <label class="gw-text-btn" for={`gw-edit-${g.id}`}><Icon name="ph:pencil-simple-fill" width="13" height="13" />{dt('Edit')}</label>
               <form method="POST" data-no-dirty><input type="hidden" name="action" value="end_giveaway" /><input type="hidden" name="giveaway_id" value={g.id} /><button type="submit" class="gw-text-btn gwx-end" data-confirm={dt('End this giveaway now and draw the winners?')}><Icon name="ph:stop-circle-fill" width="13" height="13" />{dt('End now')}</button></form>
+              <form method="POST" data-no-dirty><input type="hidden" name="action" value="delete_giveaway" /><input type="hidden" name="giveaway_id" value={g.id} /><button type="submit" class="gw-text-btn gwx-delete" data-confirm={dt('Delete this giveaway and its message?')}><Icon name="ph:trash-fill" width="13" height="13" />{dt('Delete')}</button></form>
             </span>
             <div class="gwx-edit"><div class="gwx-edit-in">
               <form method="POST" class="gwx-edit-form" data-no-dirty>
@@ -457,6 +603,7 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
             </div>
             <span class="gw-row-actions gwx-actions">
               {g.messageId && <a class="gw-link" href={`https://discord.com/channels/${guildId}/${g.channelId}/${g.messageId}`} target="_blank" rel="noopener"><Icon name="ph:arrow-square-out" width="13" height="13" />{dt('Open in Discord')}</a>}
+              <form method="POST" data-no-dirty><input type="hidden" name="action" value="delete_giveaway" /><input type="hidden" name="giveaway_id" value={g.id} /><button type="submit" class="gw-text-btn gwx-delete" data-confirm={dt('Delete this giveaway record?')}><Icon name="ph:trash-fill" width="13" height="13" />{dt('Delete')}</button></form>
               <form method="POST" class="gwx-reroll" data-no-dirty><input type="hidden" name="action" value="reroll_giveaway" /><input type="hidden" name="giveaway_id" value={g.id} /><div class="dfx-field gwx-mini"><input type="number" name="winners" min="1" max="50" placeholder={dt('How many')} aria-label={dt('How many')} /></div><button type="submit" class="gw-text-btn" data-confirm={dt('Draw new winners for this giveaway?')}><Icon name="ph:arrows-clockwise-fill" width="13" height="13" />{dt('Draw again')}</button></form>
             </span>
           </div>
@@ -515,6 +662,65 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
   })();
 </script>
 
+<script is:inline>
+  (function () {
+    if (window.__gwLogControls) return;
+    window.__gwLogControls = true;
+    function syncBotProfile(card) {
+      var identity = document.querySelector('[data-dp-bot]');
+      var name = card.querySelector('[data-gw-preview-name]');
+      var avatar = card.querySelector('[data-gw-preview-avatar]');
+      if (name && identity && identity.dataset.name && name.textContent !== identity.dataset.name) name.textContent = identity.dataset.name;
+      if (avatar && identity) {
+        if (!avatar.dataset.fallbackBound) {
+          avatar.dataset.fallbackBound = '1';
+          avatar.addEventListener('error', function () {
+            var fallback = avatar.dataset.fallback || '/assets/bot-avatar.png';
+            if (avatar.getAttribute('src') !== fallback) avatar.setAttribute('src', fallback);
+          });
+        }
+        var src = identity.dataset.icon || avatar.dataset.fallback || '/assets/bot-avatar.png';
+        if (avatar.getAttribute('src') !== src) avatar.setAttribute('src', src);
+      }
+    }
+    function syncCard(card) {
+      syncBotProfile(card);
+      var destination = card.querySelector('input[type="radio"][name$="_destination_type"]:checked');
+      var type = destination ? destination.value : 'channel';
+      var channel = card.querySelector('[data-gw-log-channel]');
+      var webhook = card.querySelector('[data-gw-log-webhook]');
+      if (channel) channel.hidden = type !== 'channel';
+      if (webhook) webhook.hidden = type !== 'webhook';
+      var toggle = card.querySelector('.gw-log-switch input');
+      var state = card.querySelector('.gw-log-switch > span');
+      var switchLabel = card.querySelector('.gw-log-switch');
+      if (toggle && state && switchLabel) {
+        var nextState = toggle.checked ? switchLabel.getAttribute('data-on') : switchLabel.getAttribute('data-off');
+        if (state.textContent !== nextState) state.textContent = nextState;
+      }
+      var color = card.querySelector('[data-cp-value][name$="_color"]');
+      if (color) {
+        var preview = card.querySelector('.gw-log-preview');
+        if (preview && preview.style.getPropertyValue('--gw-log-preview-color') !== color.value) preview.style.setProperty('--gw-log-preview-color', color.value);
+      }
+    }
+    function syncAll() { document.querySelectorAll('[data-gw-log-card]').forEach(syncCard); }
+    document.addEventListener('change', function (event) {
+      var card = event.target && event.target.closest && event.target.closest('[data-gw-log-card]');
+      if (card) syncCard(card);
+    });
+    document.addEventListener('input', function (event) {
+      var card = event.target && event.target.closest && event.target.closest('[data-gw-log-card]');
+      if (card && event.target.matches('[data-cp-value][name$="_color"]')) syncCard(card);
+    });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncAll, { once: true });
+    else syncAll();
+    document.addEventListener('astro:page-load', syncAll);
+    var profile = document.querySelector('[data-dp-bot]');
+    if (profile && window.MutationObserver) new MutationObserver(syncAll).observe(profile, { attributes: true, attributeFilter: ['data-name', 'data-icon'] });
+  })();
+</script>
+
 <style>
   .gw-error { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--red); background: var(--red-soft); border: 1px solid color-mix(in srgb, var(--red) 55%, transparent); border-radius: 9px; padding: 10px 14px; margin-bottom: 20px; max-width: fit-content; }
   .gw-muted { font-weight: 400; color: var(--text-dim); text-transform: none; letter-spacing: 0; }
@@ -528,6 +734,14 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
   h1 { font-size: 24px; margin: 0 0 18px; }
   h2 { font-size: 14.5px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
   h2 :global(svg) { color: var(--accent); }
+
+  .gw-tabs { display: flex; align-items: center; gap: 6px; width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: none; padding: 4px; margin: -5px 0 17px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .gw-tabs::-webkit-scrollbar { display: none; }
+  .gw-tab { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 9px; padding: 0 12px; color: var(--text-muted); font: 600 12.5px var(--sans); text-decoration: none; white-space: nowrap; transition: color var(--m-fast) var(--m-std), background-color var(--m-fast) var(--m-std), border-color var(--m-fast) var(--m-std); }
+  .gw-tab:hover { color: var(--text); background: var(--card-hover); }
+  .gw-tab.active { color: var(--text); background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 50%, var(--border)); }
+  .gw-tab.active :global(svg) { color: var(--green); }
+  .gw-tab-count { display: grid; place-items: center; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text-muted); font: 600 10px var(--mono); }
 
   .gw-flash { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--green); background: var(--green-soft); border: 1px solid var(--green); border-radius: 9px; padding: 10px 14px; margin-bottom: 20px; max-width: fit-content; }
   .gw-discord-note { display: flex; align-items: flex-start; gap: 8px; color: var(--text-muted); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 9px; padding: 10px 14px; margin: 0 0 20px; max-width: 940px; font-size: 12.5px; line-height: 1.45; }
@@ -552,7 +766,7 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
   .gw-preset-del:hover { color: var(--red); background: var(--red-soft); }
 
 
-  .gw-active-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; max-width: 940px; }
+  .gw-active-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; max-width: 100%; }
   .gw-active-row { display: flex; align-items: center; gap: 14px; padding: 10px 14px; font-size: 13px; background: var(--card); flex-wrap: wrap; }
   .gw-active-row + .gw-active-row { border-top: 1px solid var(--border-soft); }
   .gw-active-prize { font-weight: 600; color: var(--text); }
@@ -562,12 +776,12 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
   }
 
   /* The redesigned settings: the dot of a message that was changed, and the soft states. */
-  .gw-form { max-width: 1000px; }
+  .gw-form { max-width: 100%; }
   .gw-first { border-top: 0; padding-top: 0; }
   .gw-accs { display: flex; flex-direction: column; gap: 10px; }
   .gw-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: 8px; vertical-align: middle; }
   /* The subpages of giveaways: one width, items that rise in one after the other, folding groups. */
-  .gwx-page { max-width: 1000px; }
+  .gwx-page { max-width: 100%; }
   .gwx-head { margin: 4px 0 14px; }
   .gwx-head h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: 16px; }
   .gwx-head p { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-dim); max-width: 70ch; }
@@ -632,6 +846,7 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
   .gwx-mini .dfx-num { min-width: 0; }
   .gwx-mini input[type="number"] { min-height: 34px !important; padding: 5px 2px !important; font-size: 12.5px !important; }
   .gwx-mini .dfx-step { width: 32px; }
+  .gwx-delete:hover { color: var(--red); }
   .gwx-edit { grid-column: 1 / -1; display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .45s cubic-bezier(.22, 1, .36, 1), visibility 0s linear .45s; }
   .gwx-edit-in { min-height: 0; overflow: hidden; opacity: 0; transition: opacity .3s ease; }
   .gw-edit-check:checked ~ .gwx-edit { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows .45s cubic-bezier(.22, 1, .36, 1), visibility 0s; }
@@ -643,4 +858,71 @@ const giveawayPresetAtLimit = presets.length >= giveawayPresetLimit;
     .gwx-actions { grid-column: 1 / -1; justify-content: flex-start; }
   }
   @media (prefers-reduced-motion: reduce) { .gwx-edit, .gwx-edit-in { transition: none; } }
+
+  .gw-log-form { max-width: 100%; }
+  .gw-log-default .dfx-sec-head, .gw-log-list .dfx-sec-head { margin-bottom: 14px; }
+  .gw-default-channel { max-width: 540px; }
+  .gw-log-list { display: flex; flex-direction: column; gap: 12px; }
+  .gw-log-card { min-width: 0; border: 1px solid var(--border); border-radius: 13px; background: var(--card); padding: 12px 14px; }
+  .gw-log-card-head { display: flex; align-items: center; gap: 14px; justify-content: space-between; }
+  .gw-log-card-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .gw-log-icon { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--accent); background: var(--accent-soft); }
+  .gw-log-card-title > span:last-child { display: grid; gap: 3px; min-width: 0; }
+  .gw-log-card-title b { font-size: 13px; }
+  .gw-log-card-title small { color: var(--text-dim); font-size: 11.5px; line-height: 1.35; }
+  .gw-log-switch { display: inline-flex; align-items: center; gap: 9px; flex: none; color: var(--text-muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .gw-log-switch > span { min-width: 28px; }
+  .gw-log-switch:has(input:checked) > span { color: var(--green); }
+  .gw-log-details { margin-top: 10px; border-top: 1px solid var(--border-soft); padding-top: 7px; }
+  .gw-log-details summary { min-height: 31px; }
+  .gw-log-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .8fr); align-items: start; gap: 13px 18px; padding-top: 11px; }
+  .gw-log-destination { grid-column: 1 / -1; }
+  .gw-log-channel, .gw-log-webhook, .gw-log-color { grid-column: 1; }
+  .gw-log-channel select { max-width: 560px; }
+  .gw-log-webhook input { max-width: 760px; }
+  .gw-log-webhook[hidden] { display: none; }
+  .gw-log-color-control { display: flex; align-items: center; gap: 8px; }
+  .gw-log-color-control :global(.dgl-cp-trigger) { min-height: 36px; }
+  .gw-log-preview { grid-column: 2; grid-row: 2 / span 4; align-self: stretch; min-width: 0; display: flex; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, var(--card)); }
+  .gw-log-preview-brand { display: flex; align-items: center; gap: 7px; flex: none; min-height: 32px; font-size: 12px; }
+  .gw-log-preview-avatar { display: block; width: 30px; height: 30px; border-radius: 50%; object-fit: cover; background: var(--bg-raise); }
+  .gw-log-app { border-radius: 4px; padding: 2px 4px; background: #5865f2; color: white; font: 700 8px var(--sans); }
+  .gw-log-preview-brand small { color: var(--text-dim); font-size: 11px; }
+  .gw-log-preview-embed { min-width: 0; padding: 11px 12px 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); border-left: 4px solid var(--gw-log-preview-color, var(--accent)); border-radius: 4px; background: color-mix(in srgb, var(--text) 6%, var(--card)); color: var(--text); font-size: 12px; line-height: 1.4; }
+  .gw-log-preview-title { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.35; }
+  .gw-log-preview-description { margin: 8px 0; color: var(--text-muted); }
+  .gw-log-preview-description strong { color: var(--text); }
+  .gw-log-preview-embed hr { height: 1px; border: 0; margin: 9px 0; background: color-mix(in srgb, var(--text) 11%, transparent); }
+  .gw-log-preview-section { display: block; margin-bottom: 5px; font-size: 11px; }
+  .gw-log-preview-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 12px; }
+  .gw-log-preview-fields > span { display: grid; gap: 2px; min-width: 0; }
+  .gw-log-preview-fields small, .gw-log-preview-footer { color: var(--text-dim); font-size: 10px; }
+  .gw-log-preview-fields b { overflow-wrap: anywhere; font-size: 11px; }
+  .gw-log-preview-link { color: #00a8fc; }
+  .gw-log-preview-footer { display: block; }
+  .gw-blacklist-page { display: flex; flex-direction: column; gap: 14px; }
+  .gw-blacklist-list { display: flex; flex-direction: column; gap: 8px; }
+  .gw-blacklist-row { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .gw-blacklist-avatar { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--red); background: var(--red-soft); }
+  .gw-blacklist-details { display: grid; gap: 3px; min-width: 0; flex: 1; }
+  .gw-blacklist-details b { font: 600 12px var(--mono); overflow-wrap: anywhere; }
+  .gw-blacklist-details small { color: var(--text-dim); font-size: 11.5px; }
+  .gw-blacklist-row form { margin: 0; }
+  .gw-blacklist-add { margin-top: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); padding: 16px; }
+  .gw-blacklist-add .dfx-sec-head h2 :global(svg) { color: var(--accent); }
+  .gw-blacklist-form-grid { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(240px, 1.3fr) auto; align-items: end; gap: 12px; }
+  .gw-blacklist-form-grid .dfx-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .gw-blacklist-form-grid .dfx-field > label { font-size: 13px; font-weight: 600; }
+  .gw-blacklist-form-grid .dfx-field > input { appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; min-height: 40px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--text); font: 13.5px var(--sans); transition: border-color .25s ease, box-shadow .25s ease, background-color .25s ease; }
+  .gw-blacklist-form-grid .dfx-field > input:hover { border-color: color-mix(in srgb, var(--text) 24%, var(--border)); }
+  .gw-blacklist-form-grid .dfx-field > input:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .gw-blacklist-form-grid .btn { min-height: 38px; }
+  @media (max-width: 680px) {
+    .gw-tabs { margin-inline: 0; }
+    .gw-log-card { padding: 11px; }
+    .gw-log-config { grid-template-columns: minmax(0, 1fr); }
+    .gw-log-destination, .gw-log-channel, .gw-log-webhook, .gw-log-color, .gw-log-preview { grid-column: 1; grid-row: auto; }
+    .gw-blacklist-form-grid { grid-template-columns: 1fr; }
+    .gw-blacklist-form-grid .btn { justify-content: center; }
+  }
 </style>

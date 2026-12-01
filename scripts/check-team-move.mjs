@@ -2,8 +2,9 @@
 // the id of a row is a bigint, which comes as text ("34"). Moving used to fail with "That request was not valid" because "34" is not 34.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const out = await build({ entryPoints: [`${root}src/utils/team.ts`], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' });
 const team = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 

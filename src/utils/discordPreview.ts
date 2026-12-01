@@ -41,7 +41,7 @@ export const defaultContext: PreviewContext = {
   userName: 'Liam',
   serverName: 'Petto Support',
   botName: 'Petto',
-  botIcon: '/assets/mascot-icon.webp',
+  botIcon: '/assets/bot-avatar.png',
   userAvatar: '/assets/mascot-icon.webp',
   serverIcon: '/assets/mascot-icon.webp',
 };
@@ -55,7 +55,10 @@ function inline(html: string, ctx: PreviewContext): string {
   // Links are set aside first so their address is not touched by the formatting rules below.
   const links: { url: string; label: string | null }[] = [];
   const keep = (url: string, label: string | null) => `\u0000${links.push({ url, label }) - 1}\u0000`;
-  html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => keep(url, label));
+  // Discord accepts angle brackets around a Markdown link target: [label](<https://example.com>).
+  html = html.replace(/\[([^\]\n]+)\]\((?:&lt;)?(https?:\/\/[^)\s]+?)(?:&gt;)?\)/g, (_m, label, url) => keep(url, label));
+  // Discord also turns standalone <https://...> links into blue links.
+  html = html.replace(/&lt;(https?:\/\/[^\s]+?)&gt;/g, (_m, url) => keep(url, null));
   html = html.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_m, lead, url) => `${lead}${keep(url, null)}`);
   const restore = (text: string) => text.replace(/\u0000(\d+)\u0000/g, (_m, index) => {
     const { url, label } = links[Number(index)];

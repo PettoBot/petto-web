@@ -1,8 +1,8 @@
 // Who can use each command, the way the bot decides it (petto-bot src/events/messageCreateCommands.js), for the Permissions and
 // Command coverage pages. In order, a command is refused when:
 //   1. it is disabled in the server or in that channel (`disabled_commands`, !disablecommand),
-//   2. the member lacks the Discord permission the command asks for (its default_member_permissions; a moderation role set in
-//      the moderation settings also lets its members use the moderation commands),
+//   2. the member lacks the Discord permission the command asks for (its default_member_permissions; for prefix commands only,
+//      an explicitly configured Petto level can replace the member's permission; a moderation role also grants its commands),
 //   3. the member's Petto level is below the level set for the command (`permission_groups` + `command_permission_levels`),
 //   4. the command is restricted to some roles and the member has none of them (`command_restrictions`, !restrictcommand).
 // The server owner and Administrators skip 2 to 4 (Discord itself lets them through 2); nothing skips 1.

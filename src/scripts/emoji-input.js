@@ -9,8 +9,22 @@
   var custom = data.customEmojis || [];
   var grid = document.getElementById('ep-grid');
   var search = document.getElementById('ep-search');
+  var content = modal.closest('.dgl-content, .dme-content') || modal.parentElement;
+  var pickerResizeObserver = null;
   var target = null;
   var tab = custom.length ? 'server' : 'unicode';
+
+  function positionPicker() {
+    var rect = content.getBoundingClientRect();
+    var left = Math.max(0, Math.min(window.innerWidth, rect.left));
+    var right = Math.max(left, Math.min(window.innerWidth, rect.right));
+    var top = Math.max(0, Math.min(window.innerHeight, rect.top));
+    var bottom = Math.max(top, Math.min(window.innerHeight, rect.bottom));
+    modal.style.left = left + 'px';
+    modal.style.top = top + 'px';
+    modal.style.width = (right - left) + 'px';
+    modal.style.height = (bottom - top) + 'px';
+  }
 
   function esc(text) { return String(text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function emojiHtml(value) {
@@ -44,12 +58,27 @@
   function openPicker(input) {
     target = input;
     if (window.dglMotion) window.dglMotion.stay(modal);
+    positionPicker();
     modal.hidden = false;
+    window.addEventListener('resize', positionPicker);
+    window.addEventListener('scroll', positionPicker, true);
+    content.addEventListener('scroll', positionPicker, { passive: true });
+    if (window.ResizeObserver) {
+      pickerResizeObserver = new ResizeObserver(positionPicker);
+      pickerResizeObserver.observe(content);
+    }
     setTab(tab);
     search.focus({ preventScroll: true });
   }
   // It fades out (window.dglMotion, the dashboard's motion helper) and is hidden after.
-  function closePicker() { if (window.dglMotion) window.dglMotion.hide(modal); else modal.hidden = true; target = null; }
+  function closePicker() {
+    window.removeEventListener('resize', positionPicker);
+    window.removeEventListener('scroll', positionPicker, true);
+    content.removeEventListener('scroll', positionPicker);
+    if (pickerResizeObserver) { pickerResizeObserver.disconnect(); pickerResizeObserver = null; }
+    if (window.dglMotion) window.dglMotion.hide(modal); else modal.hidden = true;
+    target = null;
+  }
   function setTab(name) {
     tab = name;
     search.value = '';

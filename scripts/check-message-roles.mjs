@@ -33,7 +33,7 @@ const card = read('src/components/DashMessageRoles.astro');
 check('card: the days and the switch of the period are hidden until the period is chosen', (card.match(/data-mr-period hidden/g) ?? []).length === 2 && /data-mr-mode/.test(card));
 check('card: docs button is a dashboard button', /btn btn-ghost btn-sm" href=\{docsUrl\}/.test(card));
 check('menu: under Roles, new on its day', /id: 'message-roles'[^\n]*isNew: isStillNew\('2026-11-19'\)/.test(read('src/components/DashGuildLayout.astro')));
-check('access: a page of the Roles group', /pages: \['join-roles', 'aged-roles', 'message-roles'\]/.test(read('src/utils/dashAccess.ts')));
+check('access: role tools are in the Roles group', /pages: \['join-roles', 'aged-roles', 'message-roles', 'self-roles'\]/.test(read('src/utils/dashAccess.ts')));
 check('module card and status', /id: 'message-roles'[^\n]*since: '2026-11-19'/.test(read('src/utils/dashModules.ts')) && /set\('message-roles'/.test(read('src/utils/moduleStatuses.ts')) && /'message-roles': \['message-roles'\]/.test(read('src/utils/navModules.ts')));
 check('search: the page is found', /message-roles/.test(read('src/data/dashSearchIndex.json')));
 for (const [lang, file] of [['es', 'src/i18n/dash-es.ts'], ['pt', 'src/i18n/dash-pt.ts']]) {

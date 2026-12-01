@@ -7,12 +7,13 @@ import MultiSelect from './MultiSelect.astro';
 import DashAcData from './DashAcData.astro';
 import DashFormKit from './DashFormKit.astro';
 import DashStatTiles from './DashStatTiles.astro';
+import { defaultContext, renderMarkdown, renderMessage, renderV2Message } from '../utils/discordPreview';
 
 import { getDashLang, makeT } from '../i18n/dash';
 import { FREE_LIMITS } from '../utils/planLimits';
 const dashLang = getDashLang(Astro);
 const dt = makeT(dashLang);
-interface Responder { name: string; label: string; emoji: string; style: string; reply: string; replyTemplate: string; give: string[]; remove: string[]; required: string[]; toggle: boolean; deleteMessage: boolean; reactEmoji: string; sendChannelId: string; }
+interface Responder { name: string; label: string; emoji: string; style: string; reply: string; replyTemplate: string; replyTemplates: string[]; notificationEnabled: boolean; give: string[]; remove: string[]; required: string[]; toggle: boolean; deleteMessage: boolean; reactEmoji: string; sendChannelId: string; }
 interface Panel { name: string; kind: string; content: string; embedTemplate: string; responders: string[]; placeholder: string; exclusive: boolean; channelId: string; }
 interface Props {
   customEmojis?: { id: string; name: string; animated: boolean }[];
@@ -20,21 +21,23 @@ interface Props {
   guildId: string;
   guildName: string;
   guildIcon: string;
+  botName: string;
+  botIcon: string;
   responders: Responder[];
   panels: Panel[];
   roles: { id: string; name: string }[];
   channels: { id: string; name: string }[];
-  embedTemplates: { name: string; v2: boolean }[];
+  embedTemplates: { name: string; v2: boolean; data: Record<string, any> }[];
   limits: { responders: number; panels: number };
   premium: boolean;
   ready: boolean;
   saved: boolean;
   notice: string;
 }
-const { user, guildId, guildName, guildIcon, customEmojis = [], responders, panels, roles, channels, embedTemplates, limits, premium, ready, saved, notice } = Astro.props;
+const { user, guildId, guildName, guildIcon, botName, botIcon, customEmojis = [], responders, panels, roles, channels, embedTemplates, limits, premium, ready, saved, notice } = Astro.props;
 const styles = [['primary', 'Blue'], ['secondary', 'Grey'], ['success', 'Green'], ['danger', 'Red']];
 const styleColors: Record<string, string> = { primary: '#5865f2', secondary: '#8b8fa3', success: '#2dd4a7', danger: '#fe6465' };
-const blank: Responder = { name: '', label: '', emoji: '', style: 'secondary', reply: '', replyTemplate: '', give: [], remove: [], required: [], toggle: false, deleteMessage: false, reactEmoji: '', sendChannelId: '' };
+const blank: Responder = { name: '', label: '', emoji: '', style: 'secondary', reply: '', replyTemplate: '', replyTemplates: [], notificationEnabled: true, give: [], remove: [], required: [], toggle: false, deleteMessage: false, reactEmoji: '', sendChannelId: '' };
 const blankPanel: Panel = { name: '', kind: 'buttons', content: '', embedTemplate: '', responders: [], placeholder: '', exclusive: false, channelId: '' };
 // The one line each card shows while it is closed: what the button does with roles and where it answers.
 const roleNames = (ids: string[]) => ids.map((id) => roles.find((role) => role.id === id)?.name ?? id).join(', ');
@@ -51,27 +54,28 @@ function responderSummary(r: Responder) {
 const respondersByName = new Map(responders.map((r) => [r.name, r]));
 const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
 ---
-<DashGuildLayout guildId={guildId} guildName={guildName} guildIcon={guildIcon} user={user} active="responders" pageTitle="Buttons and panels">
+<DashGuildLayout guildId={guildId} guildName={guildName} guildIcon={guildIcon} user={user} active="responders" pageTitle="Self roles">
   <DashFormKit />
   <div class="br-page">
-  <h1>{dt('Buttons and panels')}</h1>
+  <h1>{dt('Self roles')}</h1>
+  <p class="br-intro">{dt('Create role options, then put them in a panel with your own message. Members can choose through buttons or a menu.')}</p>
   {saved && <div class="br-flash"><Icon name="ph:check-circle-fill" width="15" height="15" />{dt('Saved.')}</div>}
   {notice === 'bad_name' && <div class="br-flash br-flash-warn"><Icon name="ph:warning-fill" width="15" height="15" />{dt('The name can have letters, numbers, dashes and underscores, up to 60.')}</div>}
-  {notice === 'responder_limit' && <div class="br-flash br-flash-warn"><Icon name="ph:warning-fill" width="15" height="15" />{dt('This server already has {a} button responders. Premium raises the limit.', { a: limits.responders })}</div>}
+  {notice === 'responder_limit' && <div class="br-flash br-flash-warn"><Icon name="ph:warning-fill" width="15" height="15" />{dt('This server already has {a} role options. Premium raises the limit.', { a: limits.responders })}</div>}
   {notice === 'panel_limit' && <div class="br-flash br-flash-warn"><Icon name="ph:warning-fill" width="15" height="15" />{dt('This server already has {a} panels. Premium raises the limit.', { a: limits.panels })}</div>}
   {!ready && <div class="br-flash br-flash-warn"><Icon name="ph:warning-fill" width="15" height="15" />{dt('This arrives with the next Petto update.')}</div>}
 
   <DashAcData roles={roles} channels={channels} emojis={customEmojis} />
   <DashStatTiles tiles={[
-    { label: dt('Button responders'), value: responders.length, tone: 'messages' },
-    { label: dt('Panels'), value: panels.length, tone: 'joins' },
-    { label: dt('Buttons in panels'), value: inPanels, tone: 'invites' },
+    { label: dt('Role options'), value: responders.length, tone: 'messages' },
+    { label: dt('Self-role panels'), value: panels.length, tone: 'joins' },
+    { label: dt('Options in panels'), value: inPanels, tone: 'invites' },
   ]} />
 
   <div class="br-head">
-    <div><h2 class="br-h2">{dt('Button responders')} <span class="br-count">{responders.length} / {limits.responders}</span></h2><p class="br-lead">{dt('A button that gives or takes roles and answers. Open one to edit it.')}</p></div>
+    <div id="self-role-options"><h2 class="br-h2">{dt('Role options')} <span class="br-count">{responders.length} / {limits.responders}</span></h2><p class="br-lead">{dt('Set what each choice does. The message and whether members use buttons or a menu are configured in Self-role panels below.')}</p></div>
   </div>
-  <div class="br-grid dgl-stagger">
+  <div class="br-grid br-role-options-grid dgl-stagger">
     {[...responders, null].map((r) => {
       const item = r ?? blank;
       return (
@@ -89,20 +93,18 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
               <span class="br-card-line">{responderSummary(item)}</span>
             </summary>
           ) : (
-            <summary class="br-card-sum br-card-add"><Icon name="ph:plus-bold" width="14" height="14" />{dt('New button responder')}</summary>
+            <summary class="br-card-sum br-card-add"><Icon name="ph:plus-bold" width="14" height="14" />{dt('New role option')}</summary>
           )}
           <form method="POST" class="br-form" data-br-form data-no-dirty={r ? undefined : ''}>
             <input type="hidden" name="action" value="save_responder" />
-            <div class="br-pv-row">
-              <span class="br-pv-label">{dt('Preview')}</span>
-              <span class={`br-pv-btn br-pv-${item.style}`} data-br-pv>{item.emoji && <span data-br-pv-emoji>{item.emoji}</span>}<span data-br-pv-text>{item.label || item.name || dt('Button text')}</span></span>
-            </div>
-            <div class="br-block">
-              <div class="br-block-head"><h3>{dt('The button')}</h3></div>
+            <div class="br-editor-layout">
+              <div class="br-editor-main">
+              <div class="br-block">
+                  <div class="br-block-head"><h3>{dt('How this role option appears')}</h3><p>{dt('The label and emoji appear on a button or menu choice, depending on the panel.')}</p></div>
               <div class="dfx-grid">
                 <div class="dfx-field"><label>{dt('Name')}</label><input type="text" name="name" value={item.name} maxlength="60" required readonly={Boolean(r)} placeholder="vip-role" data-br-name /></div>
-                <div class="dfx-field"><label>{dt('Button text')}</label><textarea name="label" data-one-line data-br-label class="dfx-one dgl-autogrow" rows="1" maxlength="80">{item.label}</textarea></div>
-                <div class="dfx-field"><label>{dt('Emoji')}</label><input type="text" name="emoji" data-emoji-input data-br-emoji value={item.emoji} maxlength="64" placeholder="🌸" /></div>
+                <div class="dfx-field"><label>{dt('Button or menu label')}</label><textarea name="label" data-one-line data-br-label class="dfx-one dgl-autogrow" rows="1" maxlength="80">{item.label}</textarea></div>
+                <div class="dfx-field br-emoji-field"><label>{dt('Emoji')}</label><div class="br-emoji-control"><input type="text" name="emoji" data-emoji-input data-br-emoji value={item.emoji} maxlength="64" placeholder="🌸" /><span>{dt('Click to select an emoji.')}</span></div></div>
                 <div class="dfx-field"><span class="dfx-label">{dt('Color')}</span>
                   <div class="dfx-chips br-colors" role="radiogroup" aria-label={dt('Color')}>
                     {styles.map(([value, label]) => <label class="dfx-chip"><input type="radio" name="style" value={value} checked={value === item.style} data-br-style />{<i class="br-dot" style={`background:${styleColors[value]}`}></i>}{dt(label)}</label>)}
@@ -123,18 +125,31 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
               </div>
             </div>
             <div class="br-block">
-              <div class="br-block-head"><h3>{dt('The answer')}</h3><p>{dt('What the member sees after pressing it.')}</p></div>
+              <div class="br-block-head br-notify-head"><div><h3>{dt('Notifications')}</h3><p>{dt('Choose the message members see after selecting this role. You can combine text with up to 10 saved embeds as pages.')}</p></div><label class="br-notify-toggle" title={dt('Send a notification after the pick')}><input type="checkbox" class="dfx-t" name="notification_enabled" aria-label={dt('Send a notification after the pick')} checked={item.notificationEnabled} /></label></div>
+
               <div class="dfx-grid">
                 <div class="dfx-field"><label>{dt('Send the answer in a channel')}</label><select name="send_channel_id"><option value="">{dt('No, answer in private')}</option>{channels.map((ch) => <option value={ch.id} selected={ch.id === item.sendChannelId}>#{ch.name}</option>)}</select></div>
-                <div class="dfx-field"><label>{dt('React to that message with')}</label><input type="text" name="react_emoji" data-emoji-input value={item.reactEmoji} maxlength="64" placeholder="👍" /></div>
-                <div class="dfx-field dfx-wide"><label>{dt('Private reply')}</label><textarea class="dgl-autogrow" name="reply" data-ac data-count rows="3" maxlength="2000" placeholder={dt('Empty says what changed. Variables like {user.mention} work.')}>{item.reply}</textarea></div>
-                <div class="dfx-field dfx-wide"><label>{dt('Or a saved embed as the reply')}</label><select name="reply_template" data-tpl-locks="reply"><option value="">{dt('No saved embed')}</option>{embedTemplates.map((tpl) => <option value={tpl.name} selected={tpl.name === item.replyTemplate}>{tpl.name}{tpl.v2 ? ' (V2)' : ''}</option>)}</select></div>
+                <div class="dfx-field br-emoji-field"><label>{dt('Optional confirmation emoji after click')}</label><div class="br-emoji-control"><input type="text" name="react_emoji" data-emoji-input value={item.reactEmoji} maxlength="64" placeholder="👍" /><span>{dt('This adds a reaction as confirmation. It does not assign roles; the button or menu does that.')}</span></div></div>
+                <div class="dfx-field dfx-wide"><label>{dt('After a pick')}</label><textarea class="dgl-autogrow" name="reply" data-ac data-count rows="3" maxlength="2000" placeholder={dt('Write the notification. Variables, role mentions and channels are available from the toolbar.')}>{item.reply}</textarea><SilentMentionHint /></div>
+                <div class="dfx-field dfx-wide"><span class="dfx-label">{dt('Embed pages (optional)')}</span>
+                  {embedTemplates.length ? <div class="dfx-chips br-template-pages">{embedTemplates.map((tpl) => <label class="dfx-chip"><input type="checkbox" name="reply_templates" value={tpl.name} data-reply-page data-template-v2={tpl.v2 ? 'true' : 'false'} checked={item.replyTemplates.includes(tpl.name) || (!item.replyTemplates.length && item.replyTemplate === tpl.name)} />{tpl.name}{tpl.v2 ? ' (V2)' : ''}</label>)}</div> : <p class="br-empty-templates">{dt('Create an embed in Embed Builder first. Saved classic embeds can be added as notification pages.')}</p>}
+                  <small class="br-help" data-reply-page-hint data-page-limit-text={dt('You can choose up to 10 pages.')} aria-live="polite">{dt('Select up to 10 classic embeds as pages. A V2 embed can be selected alone.')}</small>
+                </div>
               </div>
             </div>
             <div class="br-actions">
               {r
                 ? <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>{dt('Save changes')}</button>
                 : <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}><Icon name="ph:plus-bold" width="12" height="12" />{dt('Create')}</button>}
+            </div>
+              </div>
+              <aside class="br-editor-preview">
+                <h3>{dt('Preview')}</h3>
+                <div class="br-preview-message">
+                  <span class={`br-pv-btn br-pv-${item.style}`} data-br-pv data-empty={dt('Button text')}>{item.emoji && <span data-br-pv-emoji>{item.emoji}</span>}<span data-br-pv-text>{item.label || item.name || dt('Button text')}</span></span>
+                </div>
+                <a class="br-preview-link" href="#self-role-panels">{dt('Set the message and choose buttons or a menu in the panel below')}</a>
+              </aside>
             </div>
           </form>
           {r && <form method="POST" id={`br-del-${item.name}`} data-no-dirty><input type="hidden" name="action" value="delete_responder" /><input type="hidden" name="name" value={item.name} /></form>}
@@ -144,12 +159,24 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
   </div>
 
   <div class="br-head">
-    <div><h2 class="br-h2">{dt('Panels')} <span class="br-count">{panels.length} / {limits.panels}</span></h2><p class="br-lead">{dt('To post a panel in a channel, or update the one already there, use')} <code>!panel send {'<name>'} #channel</code></p></div>
+    <div id="self-role-panels"><h2 class="br-h2">{dt('Self-role panels')} <span class="br-count">{panels.length} / {limits.panels}</span></h2><p class="br-lead">{dt('Write the message members will see, choose buttons or a menu, then add your role options. Publish or update it with')} <code>!panel send {'<name>'} #channel</code></p></div>
   </div>
-  <div class="br-grid dgl-stagger">
+  <div class="br-grid br-panel-grid dgl-stagger">
     {[...panels, null].map((p) => {
       const item = p ?? blankPanel;
       const shown = item.responders.map((name) => respondersByName.get(name)).filter((r): r is Responder => Boolean(r));
+      const selectedTemplate = embedTemplates.find((template) => template.name === item.embedTemplate);
+      const panelMessage = (content: string, template: typeof selectedTemplate) => {
+        const context = { ...defaultContext, serverName: guildName, botName, botIcon, userName: user.username, userAvatar: user.avatar ?? defaultContext.userAvatar };
+        if (template?.v2) {
+          const html = renderV2Message(template.data.v2 ?? template.data, context);
+          if (!content) return html;
+          return html.replace(/(<div class="dp-head">[\s\S]*?<\/div>)/, (header) => header + '<div class="dp-content">' + renderMarkdown(content, context) + '</div>');
+        }
+        const data = template?.data ?? {};
+        const combinedContent = [content || (!template ? dt('Your message will appear here.') : ''), typeof data.content === 'string' ? data.content : ''].filter(Boolean).join('\n');
+        return renderMessage({ content: combinedContent, embeds: Array.isArray(data.embeds) ? data.embeds : [] }, context);
+      };
       return (
         <details class:list={['br-card dgl-rc', { 'br-card-new': !p }]} style="--c:var(--accent)">
           {p ? (
@@ -164,42 +191,101 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
               </span>
               {shown.length > 0
                 ? <span class="br-card-chips">{shown.slice(0, 4).map((r) => <span class={`br-chip br-${r.style}`}>{r.emoji} {r.label || r.name}</span>)}{shown.length > 4 && <span class="br-chip">+{shown.length - 4}</span>}</span>
-                : <span class="br-card-line">{dt('No buttons in it yet')}</span>}
+                : <span class="br-card-line">{dt('No role options in it yet')}</span>}
             </summary>
           ) : (
-            <summary class="br-card-sum br-card-add"><Icon name="ph:plus-bold" width="14" height="14" />{dt('New panel')}</summary>
+            <summary class="br-card-sum br-card-add"><Icon name="ph:plus-bold" width="14" height="14" />{dt('New self-role panel')}</summary>
           )}
-          <form method="POST" class="br-form" data-no-dirty={p ? undefined : ''}>
+          <form method="POST" class="br-form" data-guild-name={guildName} data-bot-name={botName} data-bot-icon={botIcon} data-user-name={user.username} data-user-avatar={user.avatar ?? ''} data-no-dirty={p ? undefined : ''}>
             <input type="hidden" name="action" value="save_panel" />
-            <div class="br-block">
-              <div class="br-block-head"><h3>{dt('The panel')}</h3></div>
-              <div class="dfx-grid">
-                <div class="dfx-field"><label>{dt('Name')}</label><input type="text" name="name" value={item.name} maxlength="60" required readonly={Boolean(p)} placeholder="roles" /></div>
-                <div class="dfx-field"><span class="dfx-label">{dt('Shown as')}</span>
-                  <div class="dfx-chips" role="radiogroup" aria-label={dt('Shown as')}>
-                    <label class="dfx-chip"><input type="radio" name="kind" value="buttons" checked={item.kind !== 'select'} /><Icon name="ph:squares-four-fill" width="14" height="14" />{dt('Buttons')}</label>
-                    <label class="dfx-chip"><input type="radio" name="kind" value="select" checked={item.kind === 'select'} /><Icon name="ph:list-bullets-fill" width="14" height="14" />{dt('A menu')}</label>
+            <div class="br-editor-layout br-panel-editor-layout">
+              <div class="br-editor-main">
+                <div class="br-block">
+                  <div class="br-block-head"><h3>{dt('Message and panel type')}</h3></div>
+                  <div class="dfx-grid">
+                    <div class="dfx-field"><label>{dt('Panel name')}</label><input type="text" name="name" value={item.name} maxlength="60" required readonly={Boolean(p)} placeholder="roles" /></div>
+                    <div class="dfx-field dfx-wide"><span class="dfx-label">{dt('Members choose with')}</span>
+                      <div class="br-kind-options" role="radiogroup" aria-label={dt('Members choose with')}>
+                        <label class:list={['br-kind-option', { 'is-selected': item.kind !== 'select' }]}>
+                          <input type="radio" name="kind" value="buttons" checked={item.kind !== 'select'} data-panel-kind />
+                          <div class="br-kind-art" aria-hidden="true">
+                            <span class="br-art-btn br-art-blurple"><i></i></span>
+                            <span class="br-art-btn br-art-green"><i></i></span>
+                          </div>
+                          <div class="br-kind-meta">
+                            <span class="br-kind-radio" aria-hidden="true"></span>
+                            <span class="br-kind-text"><b>{dt('Buttons')}</b><small>{dt('Members press a button.')}</small></span>
+                          </div>
+                        </label>
+                        <label class:list={['br-kind-option', { 'is-selected': item.kind === 'select' }]}>
+                          <input type="radio" name="kind" value="select" checked={item.kind === 'select'} data-panel-kind />
+                          <div class="br-kind-art" aria-hidden="true">
+                            <span class="br-art-select"><i></i><em></em></span>
+                          </div>
+                          <div class="br-kind-meta">
+                            <span class="br-kind-radio" aria-hidden="true"></span>
+                            <span class="br-kind-text"><b>{dt('A menu')}</b><small>{dt('Members pick from a menu.')}</small></span>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="dfx-field dfx-wide"><label>{dt('Message shown above the choices')}</label><textarea class="dgl-autogrow" name="content" data-ac data-count data-panel-preview-content rows="3" maxlength="2000" placeholder={dt('Write the message members will see above the role choices.')}>{item.content}</textarea><SilentMentionHint /></div>
+                    <div class="dfx-field dfx-wide"><label>{dt('Or use a saved embed')}</label><select name="embed_template" data-panel-preview-embed><option value="">{dt('No saved embed')}</option>{embedTemplates.map((tpl) => <option value={tpl.name} selected={tpl.name === item.embedTemplate} data-template-v2={tpl.v2 ? 'true' : 'false'} data-template-data={JSON.stringify(tpl.data).replace(/</g, '\\u003c')}>{tpl.name}{tpl.v2 ? ' (V2)' : ''}</option>)}</select><small class="br-help">{dt('The message text can appear above the saved embed.')}</small></div>
+                    <div class="dfx-field dfx-wide" data-panel-placeholder-field hidden={item.kind !== 'select'}><label>{dt('Menu placeholder')}</label><textarea name="placeholder" data-one-line data-count class="dfx-one dgl-autogrow" rows="1" maxlength="100" data-panel-preview-placeholder>{item.placeholder}</textarea></div>
+                  </div>
+                  <div class="dfx-switches" data-panel-exclusive-field hidden={item.kind !== 'select'}>
+                    <label class="dfx-switch"><span><b>{dt('Choosing one takes back the roles the other choices give')}</b></span><input type="checkbox" class="dfx-t" name="exclusive" checked={item.exclusive} /></label>
                   </div>
                 </div>
-                <div class="dfx-field dfx-wide"><label>{dt('Text above')}</label><textarea class="dgl-autogrow" name="content" data-ac data-count rows="3" maxlength="2000">{item.content}</textarea><SilentMentionHint /></div>
-                <div class="dfx-field dfx-wide"><label>{dt('Or a saved embed')}</label><select name="embed_template" data-tpl-locks="content"><option value="">{dt('No saved embed')}</option>{embedTemplates.map((tpl) => <option value={tpl.name} selected={tpl.name === item.embedTemplate}>{tpl.name}{tpl.v2 ? ' (V2)' : ''}</option>)}</select></div>
-                <div class="dfx-field dfx-wide"><label>{dt('Menu text before choosing')}</label><textarea name="placeholder" data-one-line data-count class="dfx-one dgl-autogrow" rows="1" maxlength="100">{item.placeholder}</textarea></div>
+                <div class="br-block">
+                  <div class="br-block-head br-panel-options-head"><div><h3>{dt('Role choices in this panel')}</h3><p>{dt('Each choice uses the roles and notification set in its role option.')}</p></div><a class="btn btn-secondary btn-sm" href="#self-role-options"><Icon name="ph:plus-bold" width="12" height="12" />{dt('New role option')}</a></div>
+                  {responders.length === 0
+                    ? <div class="br-panel-empty-options"><Icon name="ph:plus-circle-fill" width="16" height="16" /><span>{dt('Create a role option first, then add it to this panel.')}</span></div>
+                    : <div class="br-panel-option-list">{responders.map((r, index) => {
+                      const roleSummary = [r.give.length ? dt('Gives {a}', { a: roleNames(r.give) }) : '', r.remove.length ? dt('Takes {a}', { a: roleNames(r.remove) }) : ''].filter(Boolean).join(' · ') || dt('No roles assigned yet');
+                      return <label class="br-panel-option-row"><input type="checkbox" name="responders" value={r.name} checked={item.responders.includes(r.name)} data-panel-option data-option-label={r.label || r.name} data-option-emoji={r.emoji} data-option-style={r.style} /><span class="br-panel-option-index">{index + 1}</span><span class="br-panel-option-emoji">{r.emoji || <Icon name="ph:cursor-click-fill" width="15" height="15" />}</span><span class="br-panel-option-copy"><b>{r.label || r.name}</b><small>{roleSummary}</small></span><Icon name="ph:check-circle-fill" width="17" height="17" class="br-panel-option-check" /></label>;
+                    })}</div>}
+                </div>
+                <div class="br-actions">
+                  {p
+                    ? <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>{dt('Save changes')}</button>
+                    : <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}><Icon name="ph:plus-bold" width="12" height="12" />{dt('Create')}</button>}
+                </div>
               </div>
-              <div class="dfx-switches">
-                <label class="dfx-switch"><span><b>{dt('In a menu, choosing one takes back the roles the others give')}</b></span><input type="checkbox" class="dfx-t" name="exclusive" checked={item.exclusive} /></label>
-              </div>
-            </div>
-            <div class="br-block">
-              <div class="br-block-head"><h3>{dt('Shows these responders')}</h3></div>
-              {responders.length === 0 && <span class="br-lead">{dt('Make a button responder first.')}</span>}
-              <div class="dfx-chips">
-                {responders.map((r) => <label class="dfx-chip"><input type="checkbox" name="responders" value={r.name} checked={item.responders.includes(r.name)} />{r.emoji} {r.label || r.name}</label>)}
-              </div>
-            </div>
-            <div class="br-actions">
-              {p
-                ? <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>{dt('Save changes')}</button>
-                : <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}><Icon name="ph:plus-bold" width="12" height="12" />{dt('Create')}</button>}
+              <aside class="br-editor-preview br-panel-preview" data-panel-preview>
+                <div class="br-pv-top-head">
+                  <h3>{dt('Preview')}</h3>
+                  <span class="br-pv-info-ic" title={dt('This preview updates as you edit the message, type and role choices.')}><Icon name="ph:info-fill" width="14" height="14" /></span>
+                </div>
+                <div class="br-pv-sim-bar">
+                  <img class="br-pv-sim-av" src={user.avatar || '/assets/favicon-3d.png'} alt="" width="28" height="28" />
+                  <div class="br-pv-sim-who">
+                    <strong>{user.username}</strong>
+                    <span class="br-pv-sim-status">{item.kind === 'select' ? dt('A menu') : dt('Buttons')}</span>
+                  </div>
+                </div>
+                <div class="br-panel-message">
+                  <div class="br-pv-ch-pill"># {item.channelId ? channelName(item.channelId) : (channels[0]?.name ?? 'roles')}</div>
+                  <div class="br-panel-preview-message" data-panel-preview-message data-empty={dt('Your message will appear here.')} set:html={panelMessage(item.content, selectedTemplate)}></div>
+                  <div class="br-panel-preview-choices" data-panel-preview-choices data-empty={dt('Choose role options to preview the components.')} data-buttons-empty={dt('The role buttons you choose will appear here.')} data-select-placeholder={dt('Select an option...')} data-menu-empty={dt('Add role options to preview the choices in this menu.')} data-button-label={dt('Role option')}>
+                    {item.kind === 'select' ? (
+                      <div class="br-panel-preview-menu" data-preview-menu>
+                        <button type="button" class="br-panel-preview-select" data-panel-preview-select aria-expanded="false"><span>{item.placeholder || dt('Select an option...')}</span><Icon name="ph:caret-down" width="13" height="13" /></button>
+                        <div class="br-panel-preview-menu-options" data-panel-preview-menu-options hidden>
+                          {shown.length ? shown.map((r) => <div class="br-panel-preview-menu-option"><span class="br-panel-preview-menu-emoji">{r.emoji || <Icon name="ph:cursor-click-fill" width="15" height="15" />}</span><span>{r.label || r.name}</span></div>) : <div class="br-panel-preview-menu-empty">{dt('Add role options to preview the choices in this menu.')}</div>}
+                        </div>
+                      </div>
+                    ) : (
+                      <div class="br-panel-preview-button-rows" data-panel-preview-button-rows>
+                        {shown.length ? Array.from({ length: Math.ceil(shown.length / 5) }, (_, rowIndex) => (
+                          <div class="br-panel-preview-button-row" data-preview-button-row>{shown.slice(rowIndex * 5, rowIndex * 5 + 5).map((r) => <span class={`br-panel-preview-button br-panel-preview-${r.style}`} data-preview-option>{r.emoji && <span class="br-panel-preview-button-emoji">{r.emoji}</span>}<span>{r.label || r.name}</span></span>)}</div>
+                        )) : <div class="br-panel-preview-button-row" data-preview-button-row><span class="br-panel-preview-button br-panel-preview-secondary br-panel-preview-placeholder" data-preview-empty-button>{dt('Role option')}</span><span class="br-panel-preview-empty">{dt('The role buttons you choose will appear here.')}</span></div>}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <p>{dt('This preview updates as you edit the message, type and role choices.')}</p>
+              </aside>
             </div>
           </form>
           {p && <form method="POST" id={`brp-del-${item.name}`} data-no-dirty><input type="hidden" name="action" value="delete_panel" /><input type="hidden" name="name" value={item.name} /></form>}
@@ -207,7 +293,7 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
       );
     })}
   </div>
-  <p class="br-note">{dt('Commands: !responder, !panel.')}{premium ? '' : ` ${dt('Free servers can have {a} responders and {b} panels.', { a: FREE_LIMITS.buttonResponders, b: FREE_LIMITS.componentPanels })}`}</p>
+  <p class="br-note">{dt('Discord commands !responder and !panel still work.')}{premium ? '' : ` ${dt('Free servers can have {a} role options and {b} panels.', { a: FREE_LIMITS.buttonResponders, b: FREE_LIMITS.componentPanels })}`}</p>
   </div>
   <EmojiPicker customEmojis={customEmojis} />
 </DashGuildLayout>
@@ -224,76 +310,478 @@ const inPanels = panels.reduce((sum, p) => sum + p.responders.length, 0);
       var em = emoji ? emoji.value.trim() : '';
       pv.className = 'br-pv-btn br-pv-' + (style ? style.value : 'secondary');
       pv.innerHTML = '';
-      if (em) { var e = document.createElement('span'); e.textContent = /^<a?:\w+:\d+>$/.test(em) ? '' : em; if (e.textContent) pv.appendChild(e); }
+      if (em) {
+        var custom = /^<(a?):[\w-]+:(\d+)>$/.exec(em);
+        if (custom) {
+          var icon = document.createElement('img');
+          icon.src = 'https://cdn.discordapp.com/emojis/' + custom[2] + '.' + (custom[1] ? 'gif' : 'png') + '?size=32';
+          icon.alt = ''; icon.className = 'br-preview-emoji';
+          pv.appendChild(icon);
+        } else {
+          var icon = document.createElement('span'); icon.className = 'br-preview-emoji'; icon.textContent = em; pv.appendChild(icon);
+        }
+      }
       var t = document.createElement('span'); t.textContent = text || pv.getAttribute('data-empty') || 'Button'; pv.appendChild(t);
     }
-    function init() { document.querySelectorAll('[data-br-form]').forEach(function (form) { paint(form); }); }
+    function paintPanel(form) {
+      var choices = form.querySelector('[data-panel-preview-choices]');
+      var kind = form.querySelector('[data-panel-kind]:checked');
+      if (!choices) return;
+      var isMenu = Boolean(kind && kind.value === 'select');
+      var placeholderField = form.querySelector('[data-panel-placeholder-field]');
+      var exclusiveField = form.querySelector('[data-panel-exclusive-field]');
+      if (placeholderField) placeholderField.hidden = !isMenu;
+      if (exclusiveField) exclusiveField.hidden = !isMenu;
+      form.querySelectorAll('.br-kind-option').forEach(function (card) {
+        var input = card.querySelector('[data-panel-kind]');
+        card.classList.toggle('is-selected', Boolean(input && input.checked));
+      });
+      choices.replaceChildren();
+      var selected = Array.prototype.slice.call(form.querySelectorAll('[data-panel-option]:checked'));
+      function appendEmoji(target, raw, className) {
+        if (!raw) return;
+        var custom = /^<(a?):[\w-]+:(\d+)>$/.exec(raw);
+        if (custom) {
+          var image = document.createElement('img');
+          image.src = 'https://cdn.discordapp.com/emojis/' + custom[2] + '.' + (custom[1] ? 'gif' : 'png') + '?size=32';
+          image.alt = '';
+          image.className = className;
+          target.appendChild(image);
+        } else {
+          var emoji = document.createElement('span');
+          emoji.className = className;
+          emoji.textContent = raw;
+          target.appendChild(emoji);
+        }
+      }
+      if (isMenu) {
+        var menu = document.createElement('div');
+        menu.className = 'br-panel-preview-menu';
+        var trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'br-panel-preview-select';
+        trigger.setAttribute('aria-expanded', 'false');
+        var placeholder = form.querySelector('[data-panel-preview-placeholder]');
+        var label = document.createElement('span');
+        label.textContent = (placeholder && placeholder.value.trim()) || choices.getAttribute('data-select-placeholder') || '';
+        var caret = document.createElement('span');
+        caret.className = 'br-panel-preview-caret';
+        trigger.append(label, caret);
+        var optionList = document.createElement('div');
+        optionList.className = 'br-panel-preview-menu-options';
+        optionList.hidden = true;
+        if (selected.length) {
+          selected.forEach(function (option) {
+            var row = document.createElement('div');
+            row.className = 'br-panel-preview-menu-option';
+            appendEmoji(row, option.getAttribute('data-option-emoji'), 'br-panel-preview-menu-emoji');
+            var text = document.createElement('span');
+            text.textContent = option.getAttribute('data-option-label') || option.value;
+            row.appendChild(text);
+            optionList.appendChild(row);
+          });
+        } else {
+          var empty = document.createElement('div');
+          empty.className = 'br-panel-preview-menu-empty';
+          empty.textContent = choices.getAttribute('data-menu-empty') || '';
+          optionList.appendChild(empty);
+        }
+        trigger.addEventListener('click', function () {
+          var isOpen = trigger.getAttribute('aria-expanded') === 'true';
+          trigger.setAttribute('aria-expanded', String(!isOpen));
+          optionList.hidden = isOpen;
+        });
+        menu.append(trigger, optionList);
+        choices.appendChild(menu);
+      } else {
+        var rows = document.createElement('div');
+        rows.className = 'br-panel-preview-button-rows';
+        if (selected.length) {
+          for (var start = 0; start < selected.length; start += 5) {
+            var row = document.createElement('div');
+            row.className = 'br-panel-preview-button-row';
+            selected.slice(start, start + 5).forEach(function (option) {
+              var button = document.createElement('span');
+              var style = option.getAttribute('data-option-style') || 'secondary';
+              button.className = 'br-panel-preview-button br-panel-preview-' + style;
+              appendEmoji(button, option.getAttribute('data-option-emoji'), 'br-panel-preview-button-emoji');
+              var text = document.createElement('span');
+              text.textContent = option.getAttribute('data-option-label') || option.value;
+              button.appendChild(text);
+              row.appendChild(button);
+            });
+            rows.appendChild(row);
+          }
+        } else {
+          var row = document.createElement('div');
+          row.className = 'br-panel-preview-button-row';
+          var placeholderButton = document.createElement('span');
+          placeholderButton.className = 'br-panel-preview-button br-panel-preview-secondary br-panel-preview-placeholder';
+          placeholderButton.textContent = choices.getAttribute('data-button-label') || '';
+          var empty = document.createElement('span');
+          empty.className = 'br-panel-preview-empty';
+          empty.textContent = choices.getAttribute('data-buttons-empty') || '';
+          row.append(placeholderButton, empty);
+          rows.appendChild(row);
+        }
+        choices.appendChild(rows);
+      }
+    }
+    function init(root) { var scope = root || document; if (scope.matches && scope.matches('[data-br-form]')) paint(scope); scope.querySelectorAll('[data-br-form]').forEach(paint); if (scope.matches && scope.matches('form')) paintPanel(scope); scope.querySelectorAll('form').forEach(paintPanel); }
     document.addEventListener('input', function (e) { var f = e.target.closest && e.target.closest('[data-br-form]'); if (f) paint(f); });
     document.addEventListener('change', function (e) { var f = e.target.closest && e.target.closest('[data-br-form]'); if (f) paint(f); });
+    document.addEventListener('input', function (e) { var f = e.target.closest && e.target.closest('form'); if (f && f.querySelector('[data-panel-preview]')) paintPanel(f); });
+    document.addEventListener('change', function (e) { var f = e.target.closest && e.target.closest('form'); if (f && f.querySelector('[data-panel-preview]')) paintPanel(f); });
+    document.addEventListener('change', function (e) {
+      var box = e.target.closest && e.target.closest('[data-reply-page]');
+      if (!box || !box.checked) return;
+      var form = box.closest('form'); var selected = form.querySelectorAll('[data-reply-page]:checked');
+      if (box.getAttribute('data-template-v2') === 'true' && selected.length > 1) { selected.forEach(function (item) { if (item !== box) item.checked = false; }); }
+      else if (box.getAttribute('data-template-v2') !== 'true' && form.querySelector('[data-reply-page][data-template-v2="true"]:checked')) { box.checked = false; }
+      if (selected.length > 10) { box.checked = false; var hint = form.querySelector('[data-reply-page-hint]'); if (hint) { hint.textContent = hint.getAttribute('data-page-limit-text'); hint.setAttribute('data-limit-error', ''); setTimeout(function () { hint.removeAttribute('data-limit-error'); }, 1800); } }
+    });
     // A required field inside a card that is closed would stop the save without a word: the card opens.
     document.addEventListener('invalid', function (e) { var d = e.target.closest && e.target.closest('details'); if (d) d.open = true; }, true);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+    var root = document.querySelector('.dgl-layout') || document.body;
+    var formObserver = new MutationObserver(function (records) { records.forEach(function (record) { record.addedNodes.forEach(function (node) { if (node.nodeType === 1) init(node); }); }); });
+    formObserver.observe(root, { childList: true, subtree: true });
+
   })();
 </script>
 
+<script>
+  import { defaultContext, renderMarkdown, renderMessage, renderV2Message } from '../utils/discordPreview';
+  document.addEventListener('input', (event) => {
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement) || !field.matches('[data-panel-preview-content]')) return;
+    updatePanelMessage(field);
+  });
+  document.addEventListener('change', (event) => {
+    const field = event.target;
+    if (!(field instanceof HTMLSelectElement) || !field.matches('[data-panel-preview-embed]')) return;
+    updatePanelMessage(field);
+  });
+  function updatePanelMessage(field: HTMLTextAreaElement | HTMLSelectElement) {
+    const form = field.closest('form');
+    const preview = form?.querySelector<HTMLElement>('[data-panel-preview-message]');
+    if (!form || !preview) return;
+    const content = form.querySelector<HTMLTextAreaElement>('[data-panel-preview-content]')?.value.trim() || '';
+    const templateSelect = form.querySelector<HTMLSelectElement>('[data-panel-preview-embed]');
+    const selected = templateSelect?.selectedOptions[0];
+    let templateData: Record<string, any> = {};
+    try { templateData = selected?.dataset.templateData ? JSON.parse(selected.dataset.templateData) : {}; } catch { templateData = {}; }
+    const isV2 = selected?.dataset.templateV2 === 'true';
+    const fallback = preview.dataset.empty || '';
+    const context = { ...defaultContext, serverName: form.dataset.guildName || defaultContext.serverName, botName: form.dataset.botName || defaultContext.botName, botIcon: form.dataset.botIcon || defaultContext.botIcon, userName: form.dataset.userName || defaultContext.userName, userAvatar: form.dataset.userAvatar || defaultContext.userAvatar };
+    let html = isV2
+      ? renderV2Message((templateData.v2 ?? templateData) as any, context)
+      : renderMessage({ content: [content || (!selected?.value ? fallback : ''), typeof templateData.content === 'string' ? templateData.content : ''].filter(Boolean).join('\n'), embeds: Array.isArray(templateData.embeds) ? templateData.embeds : [] }, context);
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = html;
+    if (isV2 && content) {
+      const body = wrapper.querySelector('.dp-body');
+      if (body) { const message = document.createElement('div'); message.className = 'dp-content'; message.innerHTML = renderMarkdown(content); body.insertBefore(message, body.children[1] || null); }
+    }
+    preview.replaceChildren(...Array.from(wrapper.childNodes));
+  }
+</script>
+
 <style>
-  h1 { font-size: 24px; margin: 0 0 18px; }
-  .br-page { max-width: 1000px; }
-  .br-head { margin: 28px 0 12px; }
-  .br-h2 { font-size: 16px; margin: 0; display: flex; align-items: center; gap: 10px; }
-  .br-count { font-family: var(--mono); font-size: 11px; color: var(--text-dim); font-weight: 400; }
-  .br-lead { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
+  /* Vetox Self-Roles Edit Panel UI applied to /responders */
+  h1 { font-size: 22px; margin: 0 0 12px; font-weight: 600; letter-spacing: -0.015em; }
+  .br-page {
+    --vx-surface: color-mix(in srgb, var(--card) 84%, transparent);
+    --vx-well: color-mix(in srgb, var(--bg) 52%, var(--card));
+    --vx-input: color-mix(in srgb, var(--text) 8%, var(--card));
+    --vx-control: color-mix(in srgb, var(--text) 7%, var(--card));
+    --vx-control-hover: color-mix(in srgb, var(--text) 12%, var(--card));
+    --vx-edge: color-mix(in srgb, var(--text) 9%, transparent);
+    max-width: 1120px;
+  }
+  .br-intro { margin: -4px 0 18px; max-width: 760px; color: var(--text-dim); font-size: 13px; line-height: 1.55; }
+  .br-notify-switch { margin: 0 0 14px; }
+  .br-notify-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+  .br-notify-toggle { display: inline-flex; flex: none; padding-top: 2px; cursor: pointer; }
+  :global(.br-form .dfx-field input:not([type="checkbox"], [type="radio"]):not(.dgl-ms-input)),
+  :global(.br-form .dfx-field select),
+  :global(.br-form .dfx-field textarea) {
+    background: var(--vx-input) !important;
+    border: 1px solid transparent !important;
+    border-radius: 8px !important;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  :global(.br-form .dfx-field input:not([type="checkbox"], [type="radio"]):not(.dgl-ms-input):hover),
+  :global(.br-form .dfx-field select:hover),
+  :global(.br-form .dfx-field textarea:hover) {
+    border-color: color-mix(in srgb, var(--text) 16%, transparent) !important;
+  }
+  :global(.br-form .dfx-field input:not(.dgl-ms-input):focus),
+  :global(.br-form .dfx-field select:focus),
+  :global(.br-form .dfx-field textarea:focus) {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent) !important;
+  }
+
+  .br-emoji-control { display: flex; align-items: center; gap: 10px; min-height: 38px; }
+  .br-emoji-control > span { color: var(--text-dim); font-size: 12px; line-height: 1.45; }
+  :global(.br-emoji-control .ep-wrap) { width: 38px; height: 38px; }
+  :global(.br-emoji-control .ep-btn) { width: 38px; height: 38px; border-radius: 8px; font-size: 18px; background: var(--vx-input); border: 1px solid var(--vx-edge); }
+  :global(.br-emoji-control .ep-btn img) { width: 22px; height: 22px; }
+
+  .br-notify-switch small, .br-help { display: block; margin-top: 3px; color: var(--text-dim); font-size: 11.5px; line-height: 1.5; }
+  .br-template-pages { gap: 7px; }
+  .br-help[data-limit-error] { color: var(--red, #fe6465); }
+  .br-empty-templates { margin: 0; color: var(--text-dim); font-size: 12px; }
+  .br-head { margin: 26px 0 12px; }
+  .br-h2 { font-size: 16.5px; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 10px; }
+  .br-count { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; background: var(--vx-input); font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); font-weight: 600; }
+  .br-lead { margin: 5px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
   .br-lead code { font-size: 12px; color: var(--text-muted); }
-  .br-flash { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--green); background: var(--green-soft); border: 1px solid var(--green); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
-  .br-flash-warn { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); border-color: var(--yellow); }
-  /* A card opens in place to be edited; the ones beside it make room (it takes the whole row). */
-  .br-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; gap: 12px; align-items: start; }
-  .br-card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); min-width: 0; interpolate-size: allow-keywords; transition: border-color .3s ease; }
-  .br-card[open] { grid-column: 1 / -1; border-color: color-mix(in srgb, var(--c) 45%, var(--border)); transform: none !important; }
-  .br-card-sum { list-style: none; cursor: pointer; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; transition: background-color .25s ease; }
+  .br-flash { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #86efac; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(74, 222, 128, 0.28); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .br-flash-warn { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border-color: rgba(251, 191, 36, 0.28); }
+
+  /* Cards & Vetox Dashed Add Bar */
+  .br-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-flow: dense; gap: 12px; align-items: start; }
+  .br-role-options-grid > .br-card-new, .br-panel-grid > .br-card-new { width: 100%; grid-column: 1 / -1; }
+  .br-card { border: 1px solid var(--vx-edge); border-radius: 13px; background: var(--vx-surface); min-width: 0; interpolate-size: allow-keywords; transition: border-color .2s ease; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset; }
+  .br-card[open] { grid-column: 1 / -1; border-color: var(--vx-edge); background: transparent; box-shadow: none !important; transform: none !important; }
+  .br-card-sum { list-style: none; cursor: pointer; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 13px; transition: background-color .18s ease; }
   .br-card-sum::-webkit-details-marker { display: none; }
-  .br-card-sum:hover { background: var(--card-hover); }
-  .br-card-sum:active { background: color-mix(in srgb, var(--text) 9%, transparent); }
-  .br-card-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .br-card-sum:hover { background: var(--vx-control); }
   .br-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .br-card-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
   .br-card-emoji { font-size: 18px; line-height: 1; }
   .br-card-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
   .br-card-name b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .br-card-name code { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .br-card-acts { display: flex; align-items: center; gap: 4px; flex: none; }
-  .br-act { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; transition: color .25s ease, border-color .25s ease, background-color .25s ease; }
-  .br-card-sum:hover .br-act:not(.br-act-del), .br-card[open] .br-act:not(.br-act-del) { color: var(--text); border-color: color-mix(in srgb, var(--c) 45%, var(--border)); }
-  .br-act-del { width: 28px; padding: 0; justify-content: center; }
-  .br-act-del:hover { color: var(--red); border-color: color-mix(in srgb, var(--red) 50%, var(--border)); background: var(--red-soft); }
+  .br-card-acts { display: flex; align-items: center; gap: 5px; flex: none; }
+  .br-act { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--vx-edge); background: var(--vx-control); color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: color .18s ease, border-color .18s ease, background-color .18s ease; }
+  .br-act:hover { background: var(--vx-control-hover); color: var(--text); }
+  .br-act-del { width: 30px; padding: 0; justify-content: center; background: rgba(239, 68, 68, 0.14); border-color: rgba(248, 113, 113, 0.22); color: #f87171; }
+  .br-act-del:hover { color: #fff; border-color: #ef4444; background: #ef4444; }
   .br-t-close, .br-card[open] .br-t-edit { display: none; }
   .br-card[open] .br-t-close { display: inline; }
   .br-card-line { font-size: 12.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .br-card-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-  .br-card-add { flex-direction: row; align-items: center; justify-content: center; gap: 8px; min-height: 64px; box-sizing: border-box; font-size: 13.5px; font-weight: 600; color: var(--text-muted); }
-  .br-card-new { border-style: dashed; background: transparent; }
-  .br-card-new:hover .br-card-add, .br-card-new[open] .br-card-add { color: var(--accent); }
-  .br-card-new[open] { background: var(--card); }
+  .br-card-add { flex-direction: row; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 10px 16px; box-sizing: border-box; font-size: 13.5px; font-weight: 600; color: var(--text-muted); }
+  .br-card-new { border: 1px dashed color-mix(in srgb, var(--text) 20%, transparent); background: transparent; box-shadow: none; }
+  .br-card-new:hover { border-color: var(--vx-edge); }
+  .br-card-new:hover .br-card-add, .br-card-new[open] .br-card-add { color: var(--text); }
+  .br-card-new[open] { border-style: solid; border-color: var(--vx-edge); background: transparent; }
   .br-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 7px; padding: 3px 9px; font-size: 12.5px; background: var(--bg-raise); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .br-primary { background: #5865f2; color: #fff; } .br-success { background: #248046; color: #fff; } .br-danger { background: #da373c; color: #fff; } .br-secondary { background: #4e5058; color: #fff; }
-  .br-form { display: flex; flex-direction: column; gap: 18px; padding: 6px 18px 18px; }
-  .br-pv-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #313338; }
-  .br-pv-label { font-size: 12px; color: #b5bac1; }
-  .br-pv-btn { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 7px 14px; font-size: 13.5px; font-weight: 500; color: #fff; background: #4e5058; transition: background-color .3s ease; max-width: 100%; overflow-wrap: anywhere; }
+
+  /* Two-Column Vetox 3:2 Split + Sticky Preview */
+  .br-form { display: block; padding: 8px 18px 10px; }
+  :global(.br-form .dfx-field .dgl-msg-toolbar) { width: 100%; }
+  :global(.br-form .dfx-field textarea[data-ac]) { max-width: 100%; }
+  :global(.br-form .dfx-field textarea[data-count] + .dfx-count) { width: 100%; box-sizing: border-box; text-align: right; }
+  :global(.br-form .dgl-ms-control) { background: var(--vx-input); border-color: transparent; }
+  :global(.br-form .dgl-ms-control:hover) { border-color: color-mix(in srgb, var(--text) 16%, transparent); }
+  :global(.br-form .dgl-ms-control:focus-within) { border-color: var(--accent); }
+  .br-editor-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(310px, 2fr); align-items: start; gap: 16px; }
+  .br-editor-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+  /* Vetox Translucent Section Cards (Panel, Roles, Notifications, Options) */
+  .br-block {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px;
+    border-radius: 13px;
+    background: var(--vx-surface);
+    border: 1px solid var(--vx-edge);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 28px -22px rgba(0, 0, 0, 0.65);
+    min-width: 0;
+  }
+  .br-block-head h3 { margin: 0; font-family: var(--sans); font-size: 16.5px; font-weight: 600; color: var(--text); }
+  .br-block-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--text-dim); line-height: 1.45; }
+
+  /* Vetox Radio-Card Mode Selector ("Members choose with") */
+  .br-kind-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .br-kind-option {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-width: 0;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--vx-edge);
+    background: var(--vx-well);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+  }
+  .br-kind-option:hover { background: var(--vx-control); color: var(--text); }
+  .br-kind-option.is-selected {
+    background: color-mix(in srgb, #3b82f6 12%, var(--vx-well));
+    border-color: color-mix(in srgb, #3b82f6 50%, var(--vx-edge));
+    color: var(--text);
+  }
+  .br-kind-option > input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .br-kind-art {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 48px;
+    padding: 0 12px;
+    border-radius: 9px;
+    background: #2b2d31;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .br-art-btn { display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border-radius: 5px; }
+  .br-art-btn i { display: block; width: 24px; height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.85); }
+  .br-art-blurple { background: #5865f2; }
+  .br-art-green { background: #248046; }
+  .br-art-select {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: #1e1f22;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .br-art-select i { display: block; width: 52px; height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.45); }
+  .br-art-select em { display: block; width: 6px; height: 6px; border: solid rgba(255, 255, 255, 0.45); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); margin-top: -2px; }
+  .br-kind-meta { display: flex; align-items: flex-start; gap: 9px; }
+  .br-kind-radio {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--text) 28%, transparent);
+    flex: none;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    transition: border-color .15s ease;
+  }
+  .br-kind-option.is-selected .br-kind-radio { border-color: #3b82f6; }
+  .br-kind-option.is-selected .br-kind-radio::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; }
+  .br-kind-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .br-kind-text b { font-size: 14px; font-weight: 600; color: var(--text); }
+  .br-kind-text small { color: var(--text-dim); font-size: 12px; line-height: 1.35; }
+
+  /* Vetox Numbered Option Rows */
+  .br-panel-option-list { display: flex; flex-direction: column; gap: 8px; }
+  .br-panel-options-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .br-panel-options-head .btn { flex: none; }
+  .br-editor-main [hidden] { display: none !important; }
+  .br-panel-option-row {
+    display: grid;
+    grid-template-columns: 18px 24px 36px minmax(0, 1fr) 18px;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--vx-edge);
+    border-radius: 12px;
+    background: var(--vx-well);
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease;
+  }
+  .br-panel-option-row:hover { background: var(--vx-control); }
+  .br-panel-option-row:has(input:checked) { background: color-mix(in srgb, #3b82f6 12%, var(--vx-well)); border-color: color-mix(in srgb, #3b82f6 48%, var(--vx-edge)); }
+  .br-panel-option-row > input { width: 16px; height: 16px; accent-color: #3b82f6; }
+  .br-panel-option-index { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text-muted); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .br-panel-option-emoji { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--vx-input); font-size: 16px; }
+  .br-panel-option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .br-panel-option-copy b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .br-panel-option-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 12px; }
+  .br-panel-option-check { color: #3b82f6; opacity: 0; }
+  .br-panel-option-row:has(input:checked) .br-panel-option-check { opacity: 1; }
+  .br-panel-empty-options { display: flex; align-items: center; gap: 9px; padding: 14px; border: 1px dashed color-mix(in srgb, var(--text) 20%, transparent); border-radius: 12px; color: var(--text-dim); font-size: 12.5px; }
+  .br-panel-empty-options svg { flex: none; color: var(--accent); }
+
+  /* Vetox Sticky Right Preview Panel */
+  .br-editor-preview {
+    position: sticky;
+    top: 18px;
+    min-width: 0;
+    padding: 20px;
+    border: 1px solid var(--vx-edge);
+    border-radius: 13px;
+    background: var(--vx-surface);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 28px -22px rgba(0, 0, 0, 0.65);
+  }
+  .br-editor-preview h3 { margin: 0 0 12px; font-family: var(--sans); font-size: 16.5px; font-weight: 600; color: var(--text); }
+  .br-pv-top-head { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; }
+  .br-pv-top-head h3 { margin: 0; }
+  .br-pv-info-ic { color: var(--text-dim); display: inline-flex; }
+  .br-pv-sim-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .br-pv-sim-av { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; background: var(--vx-input); flex: none; }
+  .br-pv-sim-who { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .br-pv-sim-who strong { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .br-pv-sim-status { font-size: 12px; color: var(--text-dim); }
+  .br-pv-ch-pill {
+    grid-column: 1 / -1;
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(88, 101, 242, 0.24);
+    color: #c9cdfb;
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-bottom: 4px;
+  }
+  .br-preview-message { display: flex; align-items: flex-start; min-height: 0; padding: 14px; border-radius: 12px; background: #2b2d31; border: 1px solid rgba(255, 255, 255, 0.06); color: #dbdee1; }
+  .br-preview-link { display: inline-block; margin-top: 12px; color: var(--text-dim); font-size: 12.5px; line-height: 1.45; text-decoration: none; }
+  .br-preview-link:hover { color: var(--text); text-decoration: underline; }
+  .br-pv-btn { display: inline-flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; flex: 0 0 auto; align-self: flex-start; border-radius: 5px; padding: 7px 14px; font-size: 13.5px; font-weight: 500; color: #fff; background: #4e5058; transition: background-color .2s ease; overflow-wrap: anywhere; }
+  .br-panel-message { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 12px; row-gap: 8px; align-items: start; min-height: 110px; padding: 14px 15px; border-radius: 12px; background: #2b2d31; border: 1px solid rgba(255, 255, 255, 0.06); color: #dbdee1; }
+  .br-panel-preview-message { grid-column: 1 / -1; min-width: 0; }
+  :global(.br-panel-preview-message .dp-embed), :global(.br-panel-preview-message .dp-v2-container) { width: 100%; max-width: 100%; }
+  :global(.br-panel-preview-message .dp-msg) { width: 100%; max-width: 100%; padding: 0; border-radius: 0; background: transparent; }
+  :global(.br-panel-preview-message .dp-body) { width: 100%; min-width: 0; }
+  .br-panel-preview-content { min-height: 1.5em; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
+  .br-panel-preview-embed { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-left: 3px solid #5865f2; border-radius: 4px; background: #232428; color: #e3e5e8; font-size: 12px; }
+  .br-panel-preview-embed[hidden] { display: none; }
+  .br-panel-preview-choices { grid-column: 2; box-sizing: border-box; width: 100%; min-width: 0; margin: 0; padding: 0; }
+  :global(.br-panel-preview-button-rows) { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  :global(.br-panel-preview-button-row) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  :global(.br-panel-preview-button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: fit-content; max-width: 100%; min-height: 32px; padding: 0 13px; border-radius: 5px; color: #fff; background: #4e5058; font-size: 13px; font-weight: 500; line-height: 16px; overflow-wrap: anywhere; }
+  :global(.br-panel-preview-button-emoji) { width: 16px; height: 16px; object-fit: contain; flex: none; }
+  :global(.br-panel-preview-primary) { background: #5865f2; }
+  :global(.br-panel-preview-success) { background: #248046; }
+  :global(.br-panel-preview-danger) { background: #da373c; }
+  :global(.br-panel-preview-menu) { width: 100%; min-width: 0; }
+  :global(.br-panel-preview-select) { display: flex; align-items: center; justify-content: space-between; gap: 10px; box-sizing: border-box; width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px; color: #dbdee1; background: #232428; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  :global(.br-panel-preview-select:hover) { background: #1e1f22; }
+  :global(.br-panel-preview-select[aria-expanded="false"] .br-panel-preview-caret) { transform: rotate(45deg); }
+  :global(.br-panel-preview-select[aria-expanded="true"] .br-panel-preview-caret) { transform: rotate(225deg); margin-top: 4px; }
+  :global(.br-panel-preview-caret) { width: 7px; height: 7px; margin: -3px 3px 0 0; border: solid #b5bac1; border-width: 0 2px 2px 0; transform: rotate(45deg); flex: none; }
+  :global(.br-panel-preview-menu-options) { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; width: 100%; max-height: 210px; overflow-y: auto; margin-top: 4px; padding: 4px; border: 1px solid #1e1f22; border-radius: 8px; background: #232428; box-shadow: 0 8px 20px #0005; }
+  :global(.br-panel-preview-menu-options[hidden]) { display: none; }
+  :global(.br-panel-preview-menu-option) { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 9px; border-radius: 5px; color: #dbdee1; font-size: 13px; }
+  :global(.br-panel-preview-menu-emoji) { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; }
+  :global(.br-panel-preview-menu-emoji img) { width: 18px; height: 18px; object-fit: contain; }
+  :global(.br-panel-preview-menu-empty) { padding: 10px; color: #949ba4; font-size: 12px; }
+  :global(.br-panel-preview-empty) { color: #949ba4; font-size: 11.5px; }
+  .br-panel-preview > p { margin: 12px 0 0; color: var(--text-dim); font-size: 12.5px; line-height: 1.45; }
+  .br-preview-emoji { display: inline-block; width: 18px; height: 18px; object-fit: contain; vertical-align: middle; }
   .br-pv-primary { background: #5865f2; } .br-pv-success { background: #248046; } .br-pv-danger { background: #da373c; } .br-pv-secondary { background: #4e5058; }
-  .br-block { display: flex; flex-direction: column; gap: 14px; padding: 16px 0 0; border-top: 1px solid var(--border-soft); min-width: 0; }
-  .br-block-head h3 { margin: 0; font-size: 14px; }
-  .br-block-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--text-dim); }
   .br-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
   .br-colors .dfx-chip { padding-left: 11px; }
   .br-note { font-size: 12px; line-height: 1.5; color: var(--text-dim); margin-top: 20px; }
   .br-actions { display: flex; gap: 8px; }
   .br-actions:not(:has(> :not(.dgl-bar-save))) { display: none; }
+  @media (max-width: 960px) {
+    .br-editor-layout { grid-template-columns: minmax(0, 1fr); }
+    .br-editor-preview { position: static; grid-row: 1; }
+  }
   @media (max-width: 720px) {
-    .br-grid { grid-template-columns: minmax(0, 1fr); }
+    .br-grid, .br-kind-options { grid-template-columns: minmax(0, 1fr); }
     .br-act-text { display: none; }
-    .br-act:not(.br-act-del) { width: 28px; padding: 0; justify-content: center; }
-    .br-form { padding: 4px 14px 14px; }
+    .br-act:not(.br-act-del) { width: 30px; padding: 0; justify-content: center; }
+    .br-block, .br-editor-preview { padding: 15px; }
+    .br-panel-message { grid-template-columns: 40px minmax(0, 1fr); padding: 12px; }
   }
   @media (prefers-reduced-motion: reduce) { .br-card::details-content, .br-card, .br-pv-btn { transition: none; } }
 </style>

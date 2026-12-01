@@ -17,6 +17,8 @@ const words = JSON.stringify({
   everyone: dt('Notifies everyone in the server'), here: dt('Notifies everyone who is online'), none: dt('No matches.'),
   hint: dt('↑↓ to move, Enter to pick, Esc to close'), voice: dt('Voice'), category: dt('Category'), forum: dt('Forum'), news: dt('Announcement'),
   serverEmojis: dt('Server'), defaultEmojis: dt('Default'), member: dt('Member'), noRoles: dt('This page has no roles to suggest.'),
+  toolbar: dt('Message formatting'), bold: dt('Bold'), italic: dt('Italic'), underline: dt('Underline'), strike: dt('Strikethrough'), quote: dt('Quote'), code: dt('Inline code'), spoiler: dt('Spoiler'),
+  emoji: dt('Discord emojis'), roleMention: dt('Mention a role'), channelMention: dt('Mention a channel'), insertVariable: dt('Insert a variable'), searchEmoji: dt('Search emojis'), noEmoji: dt('No emojis found'),
 }).replace(/</g, '\\u003c');
 ---
 <script type="application/json" id="dgl-ac-commands" set:html={commands}></script>
@@ -64,6 +66,111 @@ const words = JSON.stringify({
             if (state && state.field === field && state.kind === 'roles') refresh(field);
           });
       }, 140);
+    }
+
+    // A shared message toolbar for every multiline message editor. The autocomplete already knows how to
+    // complete variables, roles, channels and Discord emojis, so toolbar buttons enter the same triggers.
+    function decorateMessageFields(root) {
+      (root || document).querySelectorAll('textarea[data-ac]:not([data-one-line]):not([rows="1"]):not([data-no-toolbar])').forEach(function (field) {
+        if (field.dataset.dglToolbar) return;
+        field.dataset.dglToolbar = '1';
+        var toolbar = document.createElement('div');
+        toolbar.className = 'dgl-msg-toolbar';
+        toolbar.setAttribute('role', 'toolbar');
+        toolbar.setAttribute('aria-label', words.toolbar);
+        var actions = [
+          ['B', '**', '**', words.bold], ['I', '*', '*', words.italic], ['U', '__', '__', words.underline],
+          ['S', '~~', '~~', words.strike], ['❞', '> ', '', words.quote], ['</>', '`', '`', words.code],
+          ['||', '||', '||', words.spoiler]
+        ];
+        actions.forEach(function (action) {
+          var button = document.createElement('button');
+          button.type = 'button'; button.className = 'dgl-msg-tool'; button.textContent = action[0]; button.title = action[3];
+          button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+          button.addEventListener('click', function () {
+            var start = field.selectionStart || 0, end = field.selectionEnd || 0;
+            var value = field.value, selected = value.slice(start, end) || 'text';
+            field.setRangeText(action[1] + selected + action[2], start, end, 'select');
+            field.setSelectionRange(start + action[1].length, start + action[1].length + selected.length);
+            field.focus({ preventScroll: true }); field.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          toolbar.appendChild(button);
+        });
+        [['@', '@', words.roleMention], ['#', '#', words.channelMention], ['{}', '{', words.insertVariable]].forEach(function (action) {
+          var button = document.createElement('button');
+          button.type = 'button'; button.className = 'dgl-msg-tool'; button.textContent = action[0]; button.title = action[2];
+          button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+          button.addEventListener('click', function () {
+            var start = field.selectionStart || 0, end = field.selectionEnd || 0;
+            field.setRangeText(action[1], start, end, 'end'); field.focus({ preventScroll: true });
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          toolbar.appendChild(button);
+        });
+        var emoji = document.createElement('button');
+        emoji.type = 'button'; emoji.className = 'dgl-msg-tool'; emoji.textContent = '\u263A'; emoji.title = words.emoji;
+        emoji.addEventListener('mousedown', function (event) { event.preventDefault(); });
+        emoji.addEventListener('click', function () { openEmojiPicker(field, emoji); });
+        toolbar.insertBefore(emoji, toolbar.querySelector('.dgl-msg-vars'));
+        var variables = document.createElement('button');
+        variables.type = 'button'; variables.className = 'dgl-msg-vars'; variables.textContent = words.vars;
+        variables.addEventListener('mousedown', function (event) { event.preventDefault(); });
+        variables.addEventListener('click', function () {
+          var start = field.selectionStart || 0, end = field.selectionEnd || 0;
+          field.setRangeText('{', start, end, 'end'); field.focus({ preventScroll: true });
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        toolbar.appendChild(variables);
+        field.parentNode.insertBefore(toolbar, field);
+      });
+    }
+    decorateMessageFields(document);
+    var emojiPopover = null, emojiOutsideHandler = null;
+    function closeEmojiPicker() {
+      if (emojiOutsideHandler) { document.removeEventListener('pointerdown', emojiOutsideHandler, true); emojiOutsideHandler = null; }
+      if (emojiPopover) { emojiPopover.remove(); emojiPopover = null; }
+    }
+    function openEmojiPicker(field, anchor) {
+      closeEmojiPicker();
+      var start = field.selectionStart || 0, end = field.selectionEnd || 0;
+      var pop = document.createElement('div'); pop.className = 'dgl-msg-emoji-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', words.emoji);
+      var search = document.createElement('input'); search.type = 'search'; search.placeholder = words.searchEmoji; search.className = 'dgl-msg-emoji-search';
+      var grid = document.createElement('div'); grid.className = 'dgl-msg-emoji-grid'; pop.append(search, grid); document.body.appendChild(pop); emojiPopover = pop;
+      var rect = anchor.getBoundingClientRect(), width = Math.min(320, window.innerWidth - 20);
+      pop.style.width = width + 'px'; pop.style.left = Math.max(10, Math.min(rect.left, window.innerWidth - width - 10)) + 'px';
+      pop.style.top = Math.max(10, Math.min(window.innerHeight - 250, rect.bottom + 6)) + 'px';
+      var list = [];
+      function draw() {
+        var query = search.value.trim().toLowerCase();
+        var shown = list.filter(function (item) { return !query || item.name.toLowerCase().indexOf(query) !== -1 || item.value.toLowerCase() === query; }).slice(0, 180);
+        grid.innerHTML = shown.map(function (item) {
+          var visual = item.id
+            ? '<img loading="lazy" src="https://cdn.discordapp.com/emojis/' + esc(item.id) + '.' + (item.animated ? 'gif' : 'png') + '?size=48" alt="">'
+            : '<img loading="lazy" src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/' + esc(item.code) + '.png" alt="' + esc(item.value) + '">';
+          return '<button type="button" class="dgl-msg-emoji" data-value="' + esc(item.value) + '" title="' + esc(item.name) + '">' + visual + '</button>';
+        }).join('') || '<span class="dgl-msg-emoji-empty">' + esc(words.noEmoji) + '</span>';
+      }
+      function insert(value) {
+        closeEmojiPicker(); field.focus({ preventScroll: true }); field.setRangeText(value, start, end, 'end');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      search.addEventListener('input', draw);
+      grid.addEventListener('mousedown', function (event) { event.preventDefault(); });
+      grid.addEventListener('click', function (event) { var button = event.target.closest('[data-value]'); if (button) insert(button.getAttribute('data-value')); });
+      emojiOutsideHandler = function (event) { if (emojiPopover === pop && !pop.contains(event.target) && !anchor.contains(event.target)) closeEmojiPicker(); };
+      document.addEventListener('pointerdown', emojiOutsideHandler, true);
+      var custom = pageData().emojis;
+      var loadCustom = custom.length ? Promise.resolve(custom) : Promise.resolve(loadServerData()).then(function () { return pageData().emojis; });
+      Promise.all([loadCustom, loadUnicode()]).then(function (values) {
+        if (emojiPopover !== pop) return;
+        list = (values[0] || []).map(function (item) { return { id: item.id, name: item.name, animated: item.animated, value: '<' + (item.animated ? 'a' : '') + ':' + item.name + ':' + item.id + '>' }; });
+        (values[1] || []).forEach(function (item) {
+          var code = Array.from(item.char).map(function (point) { return point.codePointAt(0).toString(16); }).filter(function (point) { return point !== 'fe0f'; }).join('-');
+          list.push({ name: item.name.replace(/_/g, ' '), value: item.char, code: code });
+        });
+        draw();
+      });
+      search.focus({ preventScroll: true });
     }
 
     function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -432,6 +539,7 @@ const words = JSON.stringify({
       else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') setTimeout(function () { if (state) refresh(state.field); }, 0);
     }, true);
     document.addEventListener('focusin', function (e) {
+      if (e.target && e.target.closest) decorateMessageFields(e.target.closest('#dgl-content') || document);
       if (isField(e.target) && !server && needsServerData()) {
         var wants = kindsOf(e.target);
         if (wants.indexOf('roles') !== -1 || wants.indexOf('channels') !== -1 || wants.indexOf('emojis') !== -1) loadServerData();
@@ -446,7 +554,17 @@ const words = JSON.stringify({
     var frame = 0;
     var queue = function (e) { if (!state || (e && e.target === menu) || (menu && e && e.target && e.target.nodeType === 1 && menu.contains(e.target))) return; if (!frame) frame = requestAnimationFrame(function () { frame = 0; place(); }); };
     window.addEventListener('scroll', queue, { capture: true, passive: true });
+    window.addEventListener('scroll', function (event) {
+      var target = event.target;
+      if (emojiPopover && target && (target === emojiPopover || emojiPopover.contains(target))) return;
+      closeEmojiPicker();
+    }, { capture: true, passive: true });
     window.addEventListener('resize', queue);
+    var editorObserver = new MutationObserver(function (records) {
+      records.forEach(function (record) { record.addedNodes.forEach(function (node) { if (node.nodeType === 1) decorateMessageFields(node); }); });
+    });
+    var dashboardRoot = document.querySelector('.dgl-layout');
+    if (dashboardRoot) editorObserver.observe(dashboardRoot, { childList: true, subtree: true });
     if (window.visualViewport) { window.visualViewport.addEventListener('resize', queue); window.visualViewport.addEventListener('scroll', queue); }
   })();
 </script>
@@ -481,4 +599,20 @@ const words = JSON.stringify({
   .dgl-ac-code { flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); color: var(--accent); background: var(--accent-soft); padding: 2px 7px; border-radius: 6px; }
   .dgl-ac-empty { padding: 14px 12px; font-size: 12.5px; color: var(--text-dim); text-align: center; }
   @media (prefers-reduced-motion: reduce) { .dgl-ac { animation: none; } }
+  .dgl-msg-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-height: 30px; padding: 3px 5px; margin: 2px 0 0; border: 1px solid var(--border); border-bottom: 0; border-radius: 9px 9px 0 0; background: color-mix(in srgb, var(--text) 5%, var(--card)); width: 100%; max-width: 100%; box-sizing: border-box; }
+  .dgl-msg-toolbar + textarea[data-ac] { display: block; width: 100%; max-width: 100%; margin: -1px 0 0; border-top-left-radius: 0; border-top-right-radius: 0; box-sizing: border-box; background-color: color-mix(in srgb, var(--card) 86%, var(--text) 8%); }
+  .dgl-msg-toolbar + textarea[data-ac] + .dfx-count { display: block; align-self: flex-start; width: 100%; max-width: 100%; margin: 2px 0 0; box-sizing: border-box; text-align: right; }
+  .dgl-msg-toolbar[data-tpl-locked="1"] { opacity: .48; pointer-events: none; }
+  .sx-field:has(> .dgl-msg-toolbar) { min-width: 0; }
+  .dgl-msg-tool, .dgl-msg-vars { display: inline-grid; place-items: center; min-width: 25px; height: 24px; padding: 0 5px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; line-height: 1; }
+  .dgl-msg-tool:hover, .dgl-msg-vars:hover { color: var(--text); background: var(--card-hover); }
+  .dgl-msg-vars { margin-left: auto; display: flex; gap: 5px; padding: 0 8px; font-size: 11px; }
+  .dgl-msg-emoji-pop { position: fixed; z-index: 1200; display: flex; flex-direction: column; gap: 8px; max-height: 240px; padding: 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 16px 36px rgb(0 0 0 / 35%); }
+  .dgl-msg-emoji-search { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raise); color: var(--text); font: inherit; font-size: 12px; }
+  .dgl-msg-emoji-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; min-height: 0; max-height: 180px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .dgl-msg-emoji { display: grid; place-items: center; min-width: 0; aspect-ratio: 1; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text); font: inherit; font-size: 19px; cursor: pointer; }
+  .dgl-msg-emoji:hover { background: var(--card-hover); border-color: var(--border); }
+  .dgl-msg-emoji img { width: 22px; height: 22px; object-fit: contain; }
+  .dgl-msg-emoji-empty { grid-column: 1 / -1; color: var(--text-dim); text-align: center; padding: 20px; font-size: 12px; }
+  @media (max-width: 520px) { .dgl-msg-toolbar { gap: 1px; padding-inline: 3px; } .dgl-msg-tool { min-width: 22px; } }
 </style>

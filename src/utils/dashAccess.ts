@@ -15,7 +15,7 @@ export const ACCESS_SECTIONS: { id: string; label: string; pages: string[] }[] =
   { id: 'appeals', label: 'Appeals', pages: ['appeals'] },
   { id: 'security', label: 'Security', pages: ['onboarding', 'verification', 'security', 'permissions', 'audit', 'logging'] },
   { id: 'welcome', label: 'Welcome', pages: ['welcome'] },
-  { id: 'roles', label: 'Roles', pages: ['join-roles', 'aged-roles', 'message-roles'] },
+  { id: 'roles', label: 'Roles', pages: ['join-roles', 'aged-roles', 'message-roles', 'self-roles'] },
   { id: 'leveling', label: 'Leveling', pages: ['leveling', 'streaks'] },
   { id: 'automation', label: 'Automation', pages: ['automation', 'code', 'bulk-role', 'reaction-role', 'counters', 'boards'] },
   { id: 'tickets', label: 'Tickets', pages: ['tickets', 'forums'] },
@@ -71,6 +71,16 @@ export function pageDecision(access: RoleAccess, page: string): { allowed: boole
   // Who sets up the access, and who lets a role use a moderation action without the permission of Discord, are the people who manage the server, nobody else.
   if (page === 'access' || page === 'staff-roles') return { allowed: false, canEdit: false };
   if (OPEN_PAGES.has(page)) return { allowed: true, canEdit: false };
+  // Self roles moved from Community to Roles. Keep old Community grants working
+  // for this page while new grants can use the Roles section.
+  if (page === 'self-roles') {
+    const hasRoles = 'roles' in access.sections;
+    const hasCommunity = 'community' in access.sections;
+    return {
+      allowed: access.all || hasRoles || hasCommunity,
+      canEdit: access.canEditAll || Boolean(access.sections.roles) || Boolean(access.sections.community),
+    };
+  }
   const section = sectionOfPage(page);
   if (!section) return { allowed: access.all, canEdit: access.all && access.canEditAll };
   if (access.all) return { allowed: true, canEdit: access.canEditAll || Boolean(access.sections[section]) };

@@ -39,19 +39,30 @@ export const GET: APIRoute = async (astro) => {
   const apiUrl = getEnv(astro, 'PETTO_BOT_API_URL')!;
   const apiKey = getEnv(astro, 'PETTO_BOT_API_SECRET')!;
   const url = new URL(astro.request.url);
+  const readTimeout = AbortSignal.timeout(8_000);
 
   if (url.searchParams.has('list')) {
-    const res = await fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&select=name&order=name.asc`, { headers: headers(apiKey) });
-    const rows = res.ok ? await res.json() : [];
-    return new Response(JSON.stringify(rows.map((r: any) => r.name)), { headers: { 'Content-Type': 'application/json' } });
+    try {
+      const res = await fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&select=name&order=name.asc`, { headers: headers(apiKey), signal: readTimeout });
+      if (!res.ok) return new Response(JSON.stringify({ error: 'Could not read templates.' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      const rows = await res.json();
+      return new Response(JSON.stringify(rows.map((r: any) => r.name)), { headers: { 'Content-Type': 'application/json' } });
+    } catch {
+      return new Response(JSON.stringify({ error: 'Could not read templates in time.' }), { status: 504, headers: { 'Content-Type': 'application/json' } });
+    }
   }
 
   const name = url.searchParams.get('name');
   if (!name) return new Response(JSON.stringify({ error: 'missing name' }), { status: 400 });
-  const res = await fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&name=eq.${encodeURIComponent(name)}&select=name,data`, { headers: headers(apiKey) });
-  const rows = res.ok ? await res.json() : [];
-  if (!rows[0]) return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
-  return new Response(JSON.stringify(rows[0]), { headers: { 'Content-Type': 'application/json' } });
+  try {
+    const res = await fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&name=eq.${encodeURIComponent(name)}&select=name,data`, { headers: headers(apiKey), signal: readTimeout });
+    if (!res.ok) return new Response(JSON.stringify({ error: 'Could not read this template.' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+    const rows = await res.json();
+    if (!rows[0]) return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify(rows[0]), { headers: { 'Content-Type': 'application/json' } });
+  } catch {
+    return new Response(JSON.stringify({ error: 'Could not read this template in time.' }), { status: 504, headers: { 'Content-Type': 'application/json' } });
+  }
 };
 
 export const POST: APIRoute = async (astro) => {

@@ -1,7 +1,7 @@
 import { getEnv } from './env';
 
 export type GlobalBoard = 'richest' | 'xp';
-export interface GlobalBoardEntry { rank: number; userId: string; name: string | null; avatar: string | null; xp?: number; level?: number; balance?: number }
+export interface GlobalBoardEntry { rank: number; userId: string; name: string | null; username?: string | null; avatar: string | null; xp?: number; level?: number; balance?: number }
 export interface GlobalBoardData {
   ok: true;
   board: GlobalBoard;
@@ -13,7 +13,9 @@ export interface GlobalBoardData {
   totalValue: number;
   topThreeValue: number;
   cutoff: number;
-  viewer: { visible: boolean; rank: number | null; value: number; level?: number };
+  topTenCutoff?: number;
+  levelRange?: { min: number; max: number };
+  viewer: { visible: boolean; rank: number | null; value: number; level?: number; nextLevel?: number; xpToNextLevel?: number; levelXpCurrent?: number; levelXpNeeded?: number };
 }
 
 function apiConfig(context: any) {

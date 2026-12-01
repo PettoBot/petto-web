@@ -33,7 +33,19 @@ export async function getGuildInfo(guildId: string, botToken: string): Promise<{
     return value;
   }
 
-  const res = await fetch(`https://discord.com/api/guilds/${guildId}`, { headers: { Authorization: `Bot ${botToken}` } });
+  let res: Response;
+  try {
+    res = await fetch(`https://discord.com/api/guilds/${guildId}`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(4_000),
+    });
+  } catch (error) {
+    // Keep the last known guild label/icon during a temporary Discord/network timeout instead of
+    // letting an upstream fetch failure crash the whole Astro page.
+    if (cached && cached.epoch === epoch) return cached.value;
+    console.warn(`[discord] the server ${guildId} could not be refreshed:`, (error as Error)?.message ?? error);
+    return null;
+  }
   if (!res.ok) {
     // Discord's answer names the cause (401: wrong DISCORD_TOKEN, 403/404: the bot is not in the server, 429 or an HTML page: this host is rate limited).
     console.error(`[discord] the server ${guildId} could not be read: ${res.status} ${(await res.clone().text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160)}`);

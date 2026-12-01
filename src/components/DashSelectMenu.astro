@@ -2,7 +2,7 @@
 // The long lists of the dashboard (roles, channels, members) open as a small menu under the field instead of the browser's own list, which
 // fills the whole screen on a phone. The real <select> stays in the page and keeps the value, so every form and script that reads it works as before.
 // On a phone every select opens this menu, even a short one: the phone's own list is a grey sheet that covers the screen.
-// A select that should keep the browser's own list carries `data-native`; the React editors (inside astro-island) keep theirs.
+// A select that should keep the browser's own list carries `data-native`.
 ---
 <script is:inline>
   (function () {
@@ -11,13 +11,30 @@
     // With a mouse, short lists keep the browser's own small list; on a touch screen every list uses this menu.
     var TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     var MIN_OPTIONS = TOUCH ? 1 : 6;
+    var DISCORD_ID = /^\d{16,20}$/;
     var SEARCH_FROM = 12;
     var menu = null;
     var current = null;
+    var handledSelect = null;
+    var handledSelectAt = 0;
+
+    function markHandled(select) { handledSelect = select; handledSelectAt = Date.now(); }
+    function selectFromTarget(target) {
+      if (!target || !target.closest) return null;
+      return target.closest('select');
+    }
 
     function eligible(select) {
-      if (!select || select.tagName !== 'SELECT' || select.multiple || select.disabled || select.hasAttribute('data-native') || select.closest('[data-native]') || select.closest('astro-island')) return false;
-      var minOpts = (document.body.classList.contains('public-body') || document.body.classList.contains('dashboard-motion') || select.hasAttribute('data-dash-menu')) ? 1 : MIN_OPTIONS;
+      if (!select || select.tagName !== 'SELECT' || select.multiple || select.disabled) return false;
+      var discordPicker = select.hasAttribute('data-dash-menu');
+      if (!discordPicker) {
+        for (var i = 0; i < select.options.length; i += 1) {
+          if (DISCORD_ID.test(select.options[i].value)) { discordPicker = true; break; }
+        }
+      }
+      if (!discordPicker && (select.hasAttribute('data-native') || select.closest('[data-native]'))) return false;
+      // Role and channel pickers always use the shared menu, even when the list is short.
+      var minOpts = (discordPicker || document.body.classList.contains('public-body') || document.body.classList.contains('dashboard-motion')) ? 1 : MIN_OPTIONS;
       return select.options.length >= minOpts;
     }
     function close() {
@@ -28,7 +45,9 @@
     }
     function choose(select, option) {
       if (option.disabled) return;
-      select.value = option.value;
+      // Use the native setter so React's value tracker sees this as a real user selection too.
+      var setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+      if (setter && setter.set) setter.set.call(select, option.value); else select.value = option.value;
       select.dispatchEvent(new Event('input', { bubbles: true }));
       select.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -58,7 +77,7 @@
       // A list of channels (their order and category come from the dashboard script) is listed under its categories, in the order of Discord;
       // the first options that are not channels ("None", "Choose...") stay where they are.
       var ordered = options.filter(function (option) { return option.hasAttribute('data-order'); });
-      var byCategory = ordered.length >= 2 && !select.querySelector('optgroup');
+      var byCategory = ordered.length >= 1 && !select.querySelector('optgroup');
       if (byCategory) {
         var firstChannel = options.indexOf(ordered[0]);
         ordered.sort(function (a, b) { return Number(a.getAttribute('data-order')) - Number(b.getAttribute('data-order')); });
@@ -126,10 +145,11 @@
       }
       var below = Math.max(0, viewBottom - rect.bottom - gap - pad);
       var above = Math.max(0, rect.top - gap - pad);
-      // Never cover the trigger button or its label: pick the side with more room and fit strictly within it.
-      var up = below < 220 && above > below;
+      // Keep the menu under its field whenever there is room for a useful list. Only flip it above near the bottom edge.
+      // A shorter menu avoids making that flip look like the popup jumped to another part of the page.
+      var up = below < 160 && above > below;
       var room = up ? above : below;
-      var maxHeight = Math.max(120, Math.min(340, Math.floor(room)));
+      var maxHeight = Math.max(120, Math.min(300, Math.floor(room)));
       if (up) menu.classList.add('up');
       menu.style.cssText = 'left:' + left + 'px;width:' + width + 'px;max-height:' + maxHeight + 'px;' + (up ? 'bottom:' + Math.round(window.innerHeight - rect.top + gap) + 'px;' : 'top:' + Math.round(rect.bottom + gap) + 'px;');
       var on = list.querySelector('.on');
@@ -166,10 +186,11 @@
       touchStart = t ? { x: t.clientX, y: t.clientY } : null;
     }, { capture: true, passive: true });
     document.addEventListener('touchend', function (event) {
-      var select = event.target && event.target.closest ? event.target.closest('select') : null;
+      var select = selectFromTarget(event.target);
       if (!eligible(select)) return;
       var t = event.changedTouches && event.changedTouches[0];
       if (touchStart && t && (Math.abs(t.clientX - touchStart.x) > 10 || Math.abs(t.clientY - touchStart.y) > 10)) return;
+      markHandled(select);
       event.preventDefault();
       if (current === select) { close(); return; }
       open(select);
@@ -179,13 +200,58 @@
       return !!(menu && active && menu.contains(active));
     }
 
-    document.addEventListener('mousedown', function (event) {
-      var select = event.target && event.target.closest ? event.target.closest('select') : null;
+    // Keep the field and its fixed menu in the same place while the menu is open.
+    // The channel list itself remains scrollable; wheel/touch at its edges cannot scroll the dashboard behind it.
+    document.addEventListener('wheel', function (event) {
+      if (!menu) return;
+      var list = event.target && event.target.closest && event.target.closest('.dgl-selmenu-list');
+      if (!list) { event.preventDefault(); return; }
+      var atTop = list.scrollTop <= 0;
+      var atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+      if ((event.deltaY < 0 && atTop) || (event.deltaY > 0 && atBottom)) event.preventDefault();
+    }, { capture: true, passive: false });
+    document.addEventListener('touchmove', function (event) {
+      if (!menu) return;
+      var list = event.target && event.target.closest && event.target.closest('.dgl-selmenu-list');
+      if (!list) { event.preventDefault(); return; }
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      var atTop = list.scrollTop <= 0;
+      var atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+      var previous = touchStart;
+      if (previous && ((touch.clientY > previous.y && atTop) || (touch.clientY < previous.y && atBottom))) event.preventDefault();
+    }, { capture: true, passive: false });
+
+    // A few browsers open their native select sheet on pointerdown, before mousedown.
+    // Intercept it so every part of the styled field opens the same menu.
+    document.addEventListener('pointerdown', function (event) {
+      if (event.pointerType === 'touch') return;
+      var select = selectFromTarget(event.target);
       if (menu && !(event.target.closest && event.target.closest('.dgl-selmenu')) && select !== current) close();
       if (!eligible(select)) return;
+      markHandled(select);
       event.preventDefault();
       if (current === select) { close(); return; }
       open(select);
+    }, true);
+    // Field labels describe a select or numeric stepper; clicking the title must not focus or activate the control.
+    document.addEventListener('click', function (event) {
+      var label = event.target && event.target.closest && event.target.closest('label');
+      if (!label) return;
+      var control = label.control || label.querySelector('select, input[type="number"]');
+      if (!control || (control.tagName !== 'SELECT' && !(control.tagName === 'INPUT' && control.type === 'number'))) return;
+      if (control === event.target || control.contains(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    // Fallback for browsers that still open a native picker after a canceled pointerdown.
+    // Do not toggle the menu here: pointerdown or touchend may already have opened it.
+    document.addEventListener('click', function (event) {
+      var select = selectFromTarget(event.target);
+      if (!eligible(select)) return;
+      event.preventDefault();
+      if (handledSelect === select && Date.now() - handledSelectAt < 800) { handledSelect = null; return; }
+      if (!menu || current !== select) open(select);
     }, true);
     // Focus that goes to another field (Tab, a script, a tap on a text box) closes the menu: what is typed next must go to that field, not to the menu.
     document.addEventListener('focusin', function (event) {
