@@ -106,13 +106,14 @@ export const POST: APIRoute = async (astro) => {
     const listId = rowId(body.id);
     if (listId) {
       const res = await rest(`mod_lists?guild_id=eq.${id}&id=eq.${listId}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ name, items }) });
-      return res?.ok ? json({ ok: true }) : res?.status === 409 ? fail(dt('A list with that name already exists.')) : failed();
+      return res?.ok ? json({ ok: true, id: listId }) : res?.status === 409 ? fail(dt('A list with that name already exists.')) : failed();
     }
     const current = await rows(`mod_lists?guild_id=eq.${id}&select=id`);
     if (current && current.length >= LIMITS.lists) return fail(dt('A server can have {max} lists. Remove one first.', { max: LIMITS.lists }));
     await ensureGuildRow(apiUrl, headers, id);
-    const res = await rest('mod_lists', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ guild_id: id, name, kind, items }) });
-    return res?.ok ? json({ ok: true }) : res?.status === 409 ? fail(dt('A list with that name already exists.')) : failed();
+    const res = await rest('mod_lists', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ guild_id: id, name, kind, items }) });
+    const made: any = res?.ok ? ((await res.json().catch(() => null)) as any[] | null)?.[0] : null;
+    return made ? json({ ok: true, id: String(made.id) }) : res?.status === 409 ? fail(dt('A list with that name already exists.')) : failed();
   }
   if (op === 'list_delete') {
     const listId = rowId(body.id);
@@ -154,12 +155,13 @@ export const POST: APIRoute = async (astro) => {
     const ruleId = rowId(body.rule?.id);
     if (ruleId) {
       const res = await rest(`mod_rules?guild_id=eq.${id}&id=eq.${ruleId}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(checked.rule) });
-      return res?.ok ? json({ ok: true }) : failed();
+      return res?.ok ? json({ ok: true, id: ruleId }) : failed();
     }
     const current = await rows(`mod_rules?guild_id=eq.${id}&ruleset_id=eq.${setId}&select=id,position&order=position.desc`);
     if (current && current.length >= LIMITS.rulesPerSet) return fail(dt('A ruleset can have {max} rules. Remove one first.', { max: LIMITS.rulesPerSet }));
-    const res = await rest('mod_rules', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ guild_id: id, ruleset_id: Number(setId), ...checked.rule, position: (Number(current?.[0]?.position) || 0) + 1 }) });
-    return res?.ok ? json({ ok: true }) : failed();
+    const res = await rest('mod_rules', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ guild_id: id, ruleset_id: Number(setId), ...checked.rule, position: (Number(current?.[0]?.position) || 0) + 1 }) });
+    const made: any = res?.ok ? ((await res.json().catch(() => null)) as any[] | null)?.[0] : null;
+    return made ? json({ ok: true, id: String(made.id) }) : failed();
   }
   if (op === 'rule_toggle' || op === 'rule_delete') {
     const ruleId = rowId(body.id);

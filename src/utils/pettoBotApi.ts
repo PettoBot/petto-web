@@ -236,7 +236,7 @@ export async function renderPollMessage(context: AstroContext, guildId: string, 
 }
 
 /** Starts, changes, ends or draws again a giveaway through the bot, as the person who manages the server. */
-export async function callPettoGiveaway(context: AstroContext, guildId: string, userId: string, action: 'start' | 'edit' | 'end' | 'reroll', body: Record<string, unknown>): Promise<{ ok: boolean; error?: string; message?: string; winners?: string[] }> {
+export async function callPettoGiveaway(context: AstroContext, guildId: string, userId: string, action: 'start' | 'edit' | 'end' | 'reroll' | 'delete' | 'blacklist_add' | 'blacklist_remove', body: Record<string, unknown>): Promise<{ ok: boolean; error?: string; message?: string; winners?: string[] }> {
   const { baseUrl, secret } = apiConfig(context);
   if (!baseUrl || !secret) return { ok: false, error: 'not_configured', message: 'The dashboard is not connected to the bot.' };
   try {
@@ -775,6 +775,24 @@ export async function callPettoBoosterRoles(context: AstroContext, guildId: stri
     return { ok: Boolean(response.ok && payload?.ok), message: typeof payload?.message === 'string' ? payload.message : '', code: typeof payload?.code === 'string' ? payload.code : payload?.error, data: payload };
   } catch {
     return { ok: false, message: '' };
+  }
+}
+
+/** Reads and updates the per-server economy through the bot's permission-checked dashboard API. */
+export async function callPettoEconomy(context: AstroContext, guildId: string, userId: string, action: 'state' | 'save' | 'item' | 'delete-item' | 'coupon' | 'delete-coupon' | 'adjust' | 'ledger' | 'leaderboard', body: Record<string, unknown> = {}, lang = 'en'): Promise<{ ok: boolean; data?: any; error?: string; down?: boolean }> {
+  const { baseUrl, secret } = apiConfig(context);
+  if (!baseUrl || !secret) return { ok: false, down: true };
+  try {
+    const grant = await roleGrant(context, guildId, 'economy', action !== 'state' && action !== 'ledger' && action !== 'leaderboard');
+    const call = await botFetch(`${baseUrl}/api/dashboard/guild/${encodeURIComponent(guildId)}/economy/${action}`, {
+      method: 'POST', headers: { ...grant, 'X-Petto-Dashboard-Key': secret, 'X-Petto-Language': lang, Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, user_id: userId }),
+    }, { timeoutMs: 20_000, mode: action === 'state' || action === 'ledger' || action === 'leaderboard' ? 'read' : 'change', retryAt: PATIENT_RETRY });
+    if (!call.response || call.down) return { ok: false, down: true };
+    const payload = call.data;
+    return { ok: Boolean(call.response.ok && payload?.ok), data: payload, error: typeof payload?.error === 'string' ? payload.error : undefined };
+  } catch {
+    return { ok: false, down: true };
   }
 }
 

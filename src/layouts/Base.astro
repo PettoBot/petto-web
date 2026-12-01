@@ -4,19 +4,20 @@ import { LOCALIZED_ROUTES } from '../utils/localizedRoutes';
 import InlineIcon from '../components/InlineIcon.astro';
 import NavIcon from '../components/NavIcon.astro';
 import DashPanelKit from '../components/DashPanelKit.astro';
+import DashMediaGuard from '../components/DashMediaGuard.astro';
 import GlassDock from '../components/GlassDock.astro';
 import LiquidGlass from '../components/LiquidGlass.astro';
 import NavAccount from '../components/NavAccount.astro';
-import SpecularButton from '../react/SpecularButton.jsx';
 import { useTranslations, localePath, type Locale } from '../i18n/ui';
 import { getDashLang } from '../i18n/dash';
-import { discordEmbedJson } from '../data/discordEmbed';
 import { pageImage, pageImagePath } from '../data/pageImages';
 import DashLoader from '../components/DashLoader.astro';
 import TextFit from '../components/TextFit.astro';
 import { isStillNew } from '../utils/newBadge';
 import DashSelectMenu from '../components/DashSelectMenu.astro';
 import '../styles/skin-ash.css';
+import '../styles/dash-vetox.css';
+import '../styles/public-rail.css';
 import PopOut from '../components/PopOut.astro';
 
 interface Props {
@@ -33,6 +34,18 @@ interface Props {
   noindex?: boolean;
   /** The look of the public pages that were redesigned (the home, Features, Premium, Commands): ash greys, in the dark theme only. */
   skin?: 'ash';
+  /** Hides the public marketing header on full-screen dashboard shells (which draw their own top bar). */
+  hideNav?: boolean;
+  /** Use the redesigned public navigation and footer on a dashboard entry page. */
+  publicChrome?: boolean;
+  /** High-priority hero artwork images to preload in <head> so pages never flash black before painting. */
+  preloadImages?: string[];
+  /** Optional custom OpenGraph image path or URL (e.g. dynamic server leaderboard or partner cards). */
+  ogImage?: string;
+  /** Optional custom OpenGraph image alt text. */
+  ogImageAlt?: string;
+  /** Optional custom OpenGraph title override. */
+  ogTitle?: string;
 }
 // One short line about the bot, for the pages that do not have their own (search results and link previews cut longer ones).
 const DEFAULT_DESCRIPTION: Record<Locale, string> = {
@@ -42,7 +55,7 @@ const DEFAULT_DESCRIPTION: Record<Locale, string> = {
 };
 // The badge of a menu or footer item ("New"): it shows only while the item is new (`since`, a day YYYY-MM-DD), so it goes by itself.
 const badgeOf = (item: { badge?: string; since?: string }): string => (item.badge && isStillNew(item.since) ? item.badge : '');
-const { title, description, active = 'home', lang: langProp, showFooter = active !== 'dash', appShell = false, feed, noindex = false, skin } = Astro.props;
+const { title, description, active = 'home', lang: langProp, showFooter = active !== 'dash', appShell = false, feed, noindex = false, skin, hideNav = false, publicChrome = false, preloadImages = [], ogImage, ogImageAlt: ogImageAltProp, ogTitle } = Astro.props;
 // Dashboard pages have no locale in the URL, so their language comes from the saved choice.
 const lang: Locale = langProp ?? (active === 'dash' ? getDashLang(Astro) : 'en');
 // Dashboard pages (and the app shell) keep the header's call-to-action as plain HTML and CSS; elsewhere its shine loads when the
@@ -60,16 +73,145 @@ const langNow = langOptions.find((o) => o.code === lang) ?? langOptions[0];
 const langWord = lang === 'en' ? 'Language' : 'Idioma';
 const langLabel = `${langWord}: ${langNow.label}`;
 const currentRoute = Astro.url.pathname.replace(/^\/(?:es|pt-br)(?=\/|$)/, '') || '/';
+const OWN_HERO_ROUTES = new Set(['/', '/premium', '/commands', '/features', '/partners', '/changelog']);
+const LEGAL_ROUTES = new Set(['/terms', '/privacy', '/cookies', '/refunds']);
+const useVxBackdrop = active !== 'dash' && !OWN_HERO_ROUTES.has(currentRoute) && !LEGAL_ROUTES.has(currentRoute) && !currentRoute.startsWith('/changelog/') && !currentRoute.startsWith('/dash');
+const allPreloads = Array.from(new Set([...preloadImages, ...(useVxBackdrop ? ['/assets/hero-art-4.webp'] : [])]));
 const languageHref = (target: Locale) => {
   if (active === 'dash' || currentRoute === '/dash' || currentRoute.startsWith('/dash/')) return `/dash/lang?to=${encodeURIComponent(target)}&next=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
   if (target === 'en') return currentRoute;
   return `${localePath[target]}${currentRoute === '/' ? '/' : currentRoute}`;
 };
 const isExternal = (href: string) => /^https?:\/\//.test(href);
-// The footer keeps the main links only (the full lists are in the menus at the top): the rest of the site is one click from there.
-const FOOTER_PRODUCT = ['/features', '/commands', '/dash', '/embed-builder', 'https://code.petto.sbs'];
-const FOOTER_COMMUNITY = ['https://petto.sbs/support', '/team', '/history', '/status', '/changelog', '/blog', '/faq'];
-const inFooter = (list: string[]) => (it: { href?: string }) => Boolean(it.href) && list.includes(String(it.href));
+// The footer has three groups of links (the full lists are in the menus at the top): Product (everything that works today, in alphabetical order; AM, BMO and Nelu are
+// left out until they are public), Support (help, status and numbers) and Team (the people and the story). Titles come from the menus, so they follow the language.
+type FooterLink = { title: string; href: string; badge: string; premium?: boolean };
+const menuLinks = new Map<string, FooterLink>();
+for (const it of [...t.nav.menu.product.items, ...t.nav.menu.community.items]) {
+  const href = String(it.href ?? '');
+  if (href && href !== '#' && !menuLinks.has(href)) menuLinks.set(href, { title: it.title, href, badge: badgeOf(it) });
+}
+const extraLink = (title: string, href: string, premium = false): FooterLink => ({ title, href, badge: '', premium });
+const linksOf = (hrefs: string[]) => hrefs.map((h) => menuLinks.get(h)).filter((l): l is FooterLink => Boolean(l));
+const NOT_PUBLIC_YET = ['/nelu', '/am', '/bmo'];
+const FOOTER_PRODUCT: FooterLink[] = [
+  ...t.nav.menu.product.items.map((it) => menuLinks.get(String(it.href ?? ''))).filter((l): l is FooterLink => Boolean(l) && !NOT_PUBLIC_YET.includes(l!.href)),
+  ...linksOf(['/changelog', '/blog', '/roadmap', '/timestamp', '/snowflake', '/embed-code']),
+  extraLink(t.footer.partners, '/partners'),
+  extraLink(t.nav.premium, '/premium', true),
+].sort((a, b) => a.title.localeCompare(b.title, lang));
+const FOOTER_SUPPORT: FooterLink[] = [
+  extraLink(lang === 'es' ? 'Documentación' : lang === 'pt-BR' ? 'Documentação' : 'Documentation', 'https://wiki.petto.sbs'),
+  ...linksOf(['https://petto.sbs/support', '/status', '/stats', '/faq', '/feedback']),
+];
+const FOOTER_TEAM: FooterLink[] = [
+  ...linksOf(['/team', '/history', '/apply']),
+  extraLink(t.footer.credits, '/credits'),
+];
+const FOOTER_PRODUCT_COMPACT = FOOTER_PRODUCT.filter((it) =>
+  ['/features', '/commands', '/changelog', '/premium', '/dash', '/partners'].includes(it.href)
+);
+const CLOSING_CTA: Record<Locale, { title: string; desc: string; invite: string; support: string }> = {
+  en: {
+    title: 'Make your Discord powerful.',
+    desc: 'Add Petto to your server, then set everything up from the dashboard.',
+    invite: 'Add to Discord',
+    support: 'Join the support server',
+  },
+  es: {
+    title: 'Haz tu Discord más poderoso.',
+    desc: 'Añade a Petto a tu servidor y configúralo todo desde la Dash.',
+    invite: 'Añadir a Discord',
+    support: 'Unirse al servidor de soporte',
+  },
+  'pt-BR': {
+    title: 'Deixe seu Discord mais poderoso.',
+    desc: 'Adicione o Petto ao seu servidor e configure tudo pela Dash.',
+    invite: 'Adicionar ao Discord',
+    support: 'Entrar no servidor de suporte',
+  },
+};
+const closingCta = CLOSING_CTA[lang];
+const FOOTER_TOOLS_TITLE: Record<Locale, string> = { en: 'Tools', es: 'Herramientas', 'pt-BR': 'Ferramentas' };
+const FOOTER_TOOLS_ALL: Record<Locale, string> = { en: 'All tools', es: 'Todas las herramientas', 'pt-BR': 'Todas as ferramentas' };
+const FOOTER_TOOLS: FooterLink[] = [
+  extraLink(FOOTER_TOOLS_ALL[lang], '/tools'),
+  ...linksOf(['/snowflake', '/timestamp', '/embed-code', '/embed-builder']),
+];
+
+const NAV_COPY = {
+  en: {
+    resources: 'Resources',
+    docsTitle: 'Documentation',
+    docsDesc: 'Setup guides and references',
+    supportTitle: 'Support',
+    supportDesc: 'Get help from the Petto team',
+    commandsTitle: 'Commands',
+    commandsDesc: 'Every command, by category',
+    embedTitle: 'Embed Builder',
+    embedDesc: 'Build embeds & Components V2',
+    dashTitle: 'Dashboard',
+    dashDesc: 'Set up and manage servers',
+    changelogTitle: 'Changelog',
+    changelogDesc: 'Every update and new feature',
+    serverTitle: 'Server Premium',
+    serverDesc: 'Unlock every limit, custom branding & backups',
+    plansTitle: 'Personal Plans',
+    plansDesc: 'Bronze, Silver & Gold perks, badges & rank cards',
+  },
+  es: {
+    resources: 'Recursos',
+    docsTitle: 'Documentación',
+    docsDesc: 'Guías de uso y referencias',
+    supportTitle: 'Soporte',
+    supportDesc: 'Ayuda directa del equipo de Petto',
+    commandsTitle: 'Comandos',
+    commandsDesc: 'Todos los comandos por categoría',
+    embedTitle: 'Embed Builder',
+    embedDesc: 'Embeds y Components V2 visuales',
+    dashTitle: 'Dashboard',
+    dashDesc: 'Configura y administra servidores',
+    changelogTitle: 'Changelog',
+    changelogDesc: 'Cada actualización y novedad',
+    serverTitle: 'Premium de Servidor',
+    serverDesc: 'Amplía límites, perfil propio y copias de seguridad',
+    plansTitle: 'Planes Personales',
+    plansDesc: 'Bronce, Plata y Oro con insignias y tarjetas propias',
+  },
+  'pt-BR': {
+    resources: 'Recursos',
+    docsTitle: 'Documentação',
+    docsDesc: 'Guias de configuração e referências',
+    supportTitle: 'Suporte',
+    supportDesc: 'Ajuda direta da equipe do Petto',
+    commandsTitle: 'Comandos',
+    commandsDesc: 'Todos os comandos por categoria',
+    embedTitle: 'Embed Builder',
+    embedDesc: 'Embeds e Components V2 visuais',
+    dashTitle: 'Dashboard',
+    dashDesc: 'Configure e gerencie servidores',
+    changelogTitle: 'Changelog',
+    changelogDesc: 'Cada atualização e novidade',
+    serverTitle: 'Premium para Servidor',
+    serverDesc: 'Libere limites, perfil próprio e backups',
+    plansTitle: 'Planos Pessoais',
+    plansDesc: 'Bronze, Prata e Ouro com insígnias e cards próprios',
+  },
+}[lang];
+
+const NAV_RESOURCES = [
+  { icon: 'ph:book-open-fill', title: NAV_COPY.docsTitle, desc: NAV_COPY.docsDesc, href: 'https://wiki.petto.sbs' },
+  { icon: 'ph:question-fill', title: NAV_COPY.supportTitle, desc: NAV_COPY.supportDesc, href: 'https://petto.sbs/support' },
+  { icon: 'ph:terminal-window-fill', title: NAV_COPY.commandsTitle, desc: NAV_COPY.commandsDesc, href: '/commands' },
+  { icon: 'ph:wrench-fill', title: NAV_COPY.embedTitle, desc: NAV_COPY.embedDesc, href: '/embed-builder' },
+  { icon: 'ph:squares-four-fill', title: NAV_COPY.dashTitle, desc: NAV_COPY.dashDesc, href: '/dash' },
+  { icon: 'ph:clock-counter-clockwise-fill', title: NAV_COPY.changelogTitle, desc: NAV_COPY.changelogDesc, href: '/changelog' },
+];
+
+const NAV_PRICING = [
+  { icon: 'ph:crown-fill', title: NAV_COPY.serverTitle, desc: NAV_COPY.serverDesc, href: '/premium' },
+  { icon: 'ph:sparkle-fill', title: NAV_COPY.plansTitle, desc: NAV_COPY.plansDesc, href: '/dash/plans' },
+];
 // Links to the other public pages are fetched while the pointer rests on them (Astro prefetch), so they open at once.
 // The dashboard and outside links are left alone.
 const prefetchFor = (href: string) => (isExternal(href) || /(?:^|\/)dash(?:[/?#]|$)/.test(href) ? undefined : 'hover');
@@ -80,14 +222,13 @@ const canonicalPath = Astro.url.pathname.replace(/\/index(?:\.html)?$/, '/').rep
 const canonicalUrl = new URL(canonicalPath, SITE).toString();
 // Every page shares a picture drawn for it (src/data/ogCards.mjs): its own card, the card of the page it is under, or the home one.
 const pagePicture = pageImage(canonicalPath);
-const ogImageUrl = new URL(pageImagePath(pagePicture), SITE).toString();
-const ogImageAlt = pagePicture.alt;
-// What the preview says (the card Discord draws and the Open Graph tags). A page that has a card of its own says what that card says (src/data/previewText.mjs):
-// a title that says what the page is and carries the brand, and a description of one or two concrete sentences. Any other page keeps its own title (with the
-// brand added when it lacks it) and its own description, or the one of the card it is under.
+const ogImageUrl = new URL(ogImage || pageImagePath(pagePicture), SITE).toString();
+const ogImageAlt = ogImageAltProp || pagePicture.alt;
+// What the preview says (Open Graph tags): a custom ogTitle wins when provided, else the card's title or the page's own title with brand.
 const brandOf = (text: string) => (/Petto/.test(text) ? text : `${text} · Petto`);
-const previewTitle = pagePicture.exact ? pagePicture.embedTitle : brandOf(title);
-const metaDescription = pagePicture.exact ? pagePicture.description : (description ?? (pagePicture.description || pagePicture.tagline || DEFAULT_DESCRIPTION[lang]));
+const previewTitle = ogTitle ? brandOf(ogTitle) : (pagePicture.exact ? pagePicture.embedTitle : brandOf(title));
+const metaDescription = description ?? (pagePicture.exact ? pagePicture.description : (pagePicture.description || pagePicture.tagline || DEFAULT_DESCRIPTION[lang]));
+const embedThemeColor = `#${pagePicture.accent.toString(16).padStart(6, '0')}`;
 // The same page in the other languages, for search engines and apps (hreflang), when the page has them: the dashboard has no
 // language in the address, and a few pages exist in English only.
 const OG_LOCALE: Record<Locale, string> = { en: 'en_US', es: 'es_ES', 'pt-BR': 'pt_BR' };
@@ -99,9 +240,9 @@ const alternates = hasLanguages
   : [];
 
 const cookieCopy = {
-  en: { text: 'By using this site, you agree with our use of cookies.', consent: 'I consent to cookies', decline: 'Decline all', more: 'Want to know more?', privacy: 'Privacy policy' },
-  es: { text: 'Al usar este sitio, aceptas nuestro uso de cookies.', consent: 'Acepto las cookies', decline: 'Rechazar todo', more: '¿Quieres saber más?', privacy: 'Política de privacidad' },
-  'pt-BR': { text: 'Ao usar este site, você concorda com o uso de cookies.', consent: 'Aceito os cookies', decline: 'Recusar tudo', more: 'Quer saber mais?', privacy: 'Política de privacidade' },
+  en: { text: 'Necessary storage makes the site work. With your permission, preference storage remembers your theme and language. We do not use tracking cookies.', consent: 'Accept all', decline: 'Reject optional cookies', necessary: 'Only necessary', privacy: 'Privacy policy' },
+  es: { text: 'El almacenamiento necesario permite que funcione la web. Con tu permiso, el de preferencias recuerda tu tema e idioma. No usamos cookies de seguimiento.', consent: 'Aceptar todas', decline: 'Rechazar cookies opcionales', necessary: 'Solo las necesarias', privacy: 'Política de privacidad' },
+  'pt-BR': { text: 'O armazenamento necessário faz o site funcionar. Com sua permissão, o de preferências lembra seu tema e idioma. Não usamos cookies de rastreamento.', consent: 'Aceitar todos', decline: 'Recusar cookies opcionais', necessary: 'Somente os necessários', privacy: 'Política de privacidade' },
 }[lang];
 // Inside the dashboard links stay un-prefixed. From the public site, /es/dash and /pt-br/dash set the dashboard language and continue to /dash.
 const bypassLocale = (href: string) => href.startsWith('/dash') && active === 'dash';
@@ -110,6 +251,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
 <!doctype html>
 <html lang={lang}>
 <head>
+  <script is:inline src="/js/cookie-preferences.js"></script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <script is:inline define:vars={{ pageVersion: buildInfo.builtAt }}>
@@ -148,7 +290,8 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
   <title>{title}</title>
   <meta name="description" content={metaDescription} />
   {noindex && <meta name="robots" content="noindex, follow" />}
-  <!-- The color of the browser bar and of the installed app's top bar: the color of the page itself, so the bar does not stand out. -->
+  <!-- Dark midnight accent bar for Discord OpenGraph embeds, matching the night-sky cards; browsers apply theme-specific colors below. -->
+  <meta name="theme-color" content={embedThemeColor} />
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
   <script is:inline>
@@ -165,7 +308,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     })();
   </script>
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="/assets/pwa/apple-touch-180.png" />
+  <link rel="apple-touch-icon" href="/assets/favicon-3d.png" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Petto" />
@@ -173,7 +316,9 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
   {feed && <link rel="alternate" type="application/rss+xml" title={feed.title} href={feed.href} />}
   {alternates.map((a) => <link rel="alternate" hreflang={HREFLANG[a.lang]} href={a.href} />)}
   {alternates.length > 0 && <link rel="alternate" hreflang="x-default" href={alternates[0].href} />}
-  <link rel="icon" href="/assets/mascot-icon.png" />
+  <link rel="icon" type="image/png" href="/assets/favicon-3d.png" />
+  <link rel="preload" as="image" href="/assets/favicon-3d.png" fetchpriority="high" />
+  {allPreloads.map((src) => <link rel="preload" as="image" href={src} fetchpriority="high" />)}
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Petto" />
@@ -192,7 +337,6 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
   <meta name="twitter:title" content={previewTitle} />
   <meta name="twitter:description" content={metaDescription} />
   <meta name="twitter:image" content={ogImageUrl} />
-  {active !== 'dash' && <script is:inline id="discord:component-embed" type="application/json" set:html={discordEmbedJson(lang, { title: previewTitle, description: metaDescription, url: canonicalUrl, image: { url: ogImageUrl, alt: ogImageAlt }, accent: pagePicture.accent })}></script>}
   <style is:global>
     @font-face {
       font-family: 'Jakarta Variable';
@@ -261,9 +405,10 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       --text: #f2f1ed;
       --text-muted: #a8a49c;
       --text-dim: #79756d;
-      --accent: #f0a88f;
-      --accent-soft: rgba(240, 168, 143, 0.14);
-      --accent-ink: #2b1a13;
+      --accent: #c9d0db;
+      --accent-soft: rgba(201, 208, 219, 0.14);
+      --accent-ink: #14161a;
+      --accent-dim: #7c8696;
       --blue: #9bd0f5;
       --blue-soft: rgba(155, 208, 245, 0.14);
       --green: #a5ea7a;
@@ -274,7 +419,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       --red: #fe6465;
       --red-soft: rgba(254, 100, 101, 0.14);
       /* The text on a soft color of its own: light (dark theme) or deep (light theme) and legible, never the bright color itself; the bright color is the mark (border, dot, icon). */
-      --green-text: #e9fbdc; --yellow-text: #fff2bf; --red-text: #ffe4e4; --accent-text: #ffe9e1;
+      --green-text: #e9fbdc; --yellow-text: #fff2bf; --red-text: #ffe4e4; --accent-text: #eef1f5;
       /* The marks of the charts (bars, lines) are calmer than the numbers: the bright green and red stay for the small figures. */
       --chart-green: #86b894; --chart-red: #c98791;
       /* One pair of faces for the whole site: Fraunces for titles, Plus Jakarta Sans for everything else. */
@@ -285,24 +430,24 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     :root[data-theme="light"] {
       --bg: #ffffff; --bg-raise: #ffffff; --card: #ffffff; --card-hover: #f7f8fa;
       --border: #e3e6eb; --border-soft: #edf0f3; --text: #20242b; --text-muted: #66707d; --text-dim: #8c96a3;
-      --accent: #bd5136; --accent-soft: rgba(189, 81, 54, 0.09); --accent-ink: #ffffff;
+      --accent: #3c4452; --accent-soft: rgba(60, 68, 82, 0.1); --accent-ink: #ffffff; --accent-dim: #737e8f;
       --blue: #2f6fa8; --blue-soft: rgba(47, 111, 168, 0.1);
       --green: #458026; --green-soft: rgba(69, 128, 38, 0.1); --green-ink: #ffffff;
       --yellow: #93720a; --yellow-soft: rgba(147, 114, 10, 0.1);
       --red: #c23c3d; --red-soft: rgba(194, 60, 61, 0.1);
-      --green-text: #1f4a0c; --yellow-text: #5a4305; --red-text: #7c1d1e; --accent-text: #6b2512;
+      --green-text: #1f4a0c; --yellow-text: #5a4305; --red-text: #7c1d1e; --accent-text: #20242b;
       --chart-green: #3f7a52; --chart-red: #a85565;
     }
     @media (prefers-color-scheme: light) {
       :root:not([data-theme="dark"]) {
         --bg: #ffffff; --bg-raise: #ffffff; --card: #ffffff; --card-hover: #f7f8fa;
         --border: #e3e6eb; --border-soft: #edf0f3; --text: #20242b; --text-muted: #66707d; --text-dim: #8c96a3;
-        --accent: #bd5136; --accent-soft: rgba(189, 81, 54, 0.09); --accent-ink: #ffffff;
+        --accent: #3c4452; --accent-soft: rgba(60, 68, 82, 0.1); --accent-ink: #ffffff; --accent-dim: #737e8f;
         --blue: #2f6fa8; --blue-soft: rgba(47, 111, 168, 0.1);
         --green: #458026; --green-soft: rgba(69, 128, 38, 0.1); --green-ink: #ffffff;
         --yellow: #93720a; --yellow-soft: rgba(147, 114, 10, 0.1);
         --red: #c23c3d; --red-soft: rgba(194, 60, 61, 0.1);
-      --green-text: #1f4a0c; --yellow-text: #5a4305; --red-text: #7c1d1e; --accent-text: #6b2512;
+      --green-text: #1f4a0c; --yellow-text: #5a4305; --red-text: #7c1d1e; --accent-text: #20242b;
         --chart-green: #3f7a52; --chart-red: #a85565;
       }
     }
@@ -324,22 +469,28 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       font-size: 14px;
       overflow-x: hidden;
     }
-    /* Clear whites in the dark dashboard: titles and text read at a glance (the background stays the same dark grey). */
+    /* Clear whites and Vetox-inspired neutral charcoal surfaces in the dark dashboard (#161618 sidebar, #1a1a1c main, #1f1f21 cards). */
     @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) body.dashboard-motion { --text: #f7f6f3; --text-muted: #b9b5ad; --text-dim: #9a968f; }
+      :root:not([data-theme="light"]) body.dashboard-motion { --text: #f5f5f7; --text-muted: #a6a6ae; --text-dim: #7f7f88; }
     }
-    :root[data-theme="dark"] body.dashboard-motion { --text: #f7f6f3; --text-muted: #b9b5ad; --text-dim: #9a968f; }
-    /* The dashboard in dark is near black (page, then panel, then cards one step lighter each), like the tools people leave open all day: the sidebar uses
-       --dgl-side-bg and the content panel --dgl-panel-bg. The light theme keeps what it had. */
+    :root[data-theme="dark"] body.dashboard-motion { --text: #f5f5f7; --text-muted: #a6a6ae; --text-dim: #7f7f88; }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) body.dashboard-motion {
-        --bg: #0a0a0a; --bg-raise: #111113; --card: #151517; --card-hover: #1d1c21; --border: #27272c; --border-soft: #1d1d21;
-        --dgl-side-bg: #0a0a0a; --dgl-panel-bg: #111113;
+        --bg: #1a1a1c; --bg-raise: #232326; --card: #1f1f21; --card-hover: #28282c; --border: #2c2c31; --border-soft: #252529;
+        --dgl-side-bg: #161618; --dgl-panel-bg: #1a1a1c; --dgl-topbar-bg: #1a1a1c; --dgl-active-bg: #26262a; --dgl-active-text: #f5f5f7;
       }
     }
     :root[data-theme="dark"] body.dashboard-motion {
-      --bg: #0a0a0a; --bg-raise: #111113; --card: #151517; --card-hover: #1d1c21; --border: #27272c; --border-soft: #1d1d21;
-      --dgl-side-bg: #0a0a0a; --dgl-panel-bg: #111113;
+      --bg: #1a1a1c; --bg-raise: #232326; --card: #1f1f21; --card-hover: #28282c; --border: #2c2c31; --border-soft: #252529;
+      --dgl-side-bg: #161618; --dgl-panel-bg: #1a1a1c; --dgl-topbar-bg: #1a1a1c; --dgl-active-bg: #26262a; --dgl-active-text: #f5f5f7;
+    }
+    :root[data-theme="light"] body.dashboard-motion {
+      --dgl-side-bg: #f6f7f9; --dgl-panel-bg: #ffffff; --dgl-topbar-bg: #ffffff; --dgl-active-bg: #e9ecf1; --dgl-active-text: #181b20;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) body.dashboard-motion {
+        --dgl-side-bg: #f6f7f9; --dgl-panel-bg: #ffffff; --dgl-topbar-bg: #ffffff; --dgl-active-bg: #e9ecf1; --dgl-active-text: #181b20;
+      }
     }
     /* The same clear whites on the public pages in dark: more contrast for the small grey text, same dark grey background. */
     @media (prefers-color-scheme: dark) {
@@ -347,8 +498,32 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     }
     :root[data-theme="dark"] body.public-body { --text: #f7f6f3; --text-muted: #b9b5ad; --text-dim: #9a968f; }
     img, svg { display: block; max-width: 100%; }
+    img, picture, .pr-sky-bg, .home-sky-bg, .closing-bg, .pr-vetox-hero-art, .sh-art {
+      -webkit-user-drag: none;
+      user-drag: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    img.dp-emoji { display: inline-block; width: 1.25em; height: 1.25em; vertical-align: -0.22em; object-fit: contain; }
     a { color: inherit; }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+    /* The width of the public pages and of the top bar: 1120px as designed, and wider on a big window so the pages are not a narrow column in the middle of it
+       (a 1920px window showed 1120px of content and an empty band at each side; one from 2560px, even less). */
+    /* --wide is how much bigger the big things of a page (the title and the picture of the home) are drawn on a big window; 1 up to 1600px. */
+    :root { --site-w: 1120px; --dash-page-w: 1240px; --wide: 1; }
+    @media (min-width: 1600px) { :root { --site-w: 1360px; --dash-page-w: 1480px; --wide: 1.14; } }
+    @media (min-width: 1900px) { :root { --site-w: 1560px; --dash-page-w: 1680px; --wide: 1.28; } }
+    @media (min-width: 2300px) { :root { --site-w: 1800px; --dash-page-w: 1920px; --wide: 1.5; } }
+    .wrap { max-width: var(--site-w); margin: 0 auto; padding: 0 28px; }
+    /* The pages of both dashboards: each one capped itself at 1000-1240px, which on a wide window filled half of the area the layout gives it and left the other half
+       empty. The cap is one value for all of them (--dash-page-w above) and, when the area is wider than that, the page stays in the middle of it. The window that
+       asks for a small card on purpose (the picker of an import) keeps its own width. */
+    @media (min-width: 1500px) {
+      :is(.dgl-content, .dme-content) > :not(.imp-wrap, .dgl-slack, script, style) { max-width: min(100%, var(--dash-page-w)) !important; }
+    }
+    @media (min-width: 2100px) {
+      :is(.dgl-content, .dme-content) > :not(.imp-wrap, .dgl-slack, script, style) { margin-inline: auto !important; }
+    }
     /* One 16px gutter for the public pages on phones, the same as the top bar. */
     @media (max-width: 560px) { body.public-body .wrap { padding-left: 16px; padding-right: 16px; } }
     ::selection { background: var(--accent-soft); color: var(--text); }
@@ -369,8 +544,18 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     body.public-body code,
     body.public-body .mono { font-family: var(--mono); }
     body.public-body .btn { border-radius: 11px; }
-    body.public-body .btn-accent { box-shadow: 0 10px 24px -16px var(--accent); }
-    body.public-body .btn-accent:hover { box-shadow: 0 14px 30px -16px var(--accent); }
+    /* Keep buttons flat; each component owns its solid background and color. */
+    :is(.btn, button.btn, a.btn, .home-cta-primary, .home-cta-glass, .closing-btn, .pr-cta-primary, .pr-cta-ghost, .pr-select-srv-btn, .pa-link, .pa-copy) { box-shadow: none; }
+    .btn:active,
+    .home-cta-primary:active,
+    .home-cta-glass:active,
+    .closing-btn:active,
+    .pr-cta-primary:active,
+    .pr-cta-ghost:active,
+    .pr-select-srv-btn:active {
+      transform: translateY(1px);
+      box-shadow: none;
+    }
     body.dashboard-motion h1,
     body.dashboard-motion h2 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.015em; font-optical-sizing: auto; }
     /* Bold slanted serif for the part of a title that names the server: "Logging *Petto Server*". The name comes from --dgl-guild, set on the content box. */
@@ -402,7 +587,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
 
     body.public-body header.nav {
       top: 14px;
-      width: min(calc(100% - 28px), 1180px);
+      width: min(calc(100% - 28px), calc(var(--site-w) + 60px));
       margin: 14px auto 0;
       border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
       border-radius: 18px;
@@ -447,10 +632,14 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .sk-title { height: 34px; width: min(420px, 60%); margin-bottom: 16px; }
     .sk-line { height: 14px; width: 100%; margin-bottom: 10px; }
     .sk-line.short { width: 62%; }
-    .sk-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }
-    .sk-row .sk { height: 74px; border-radius: 14px; }
-    .sk-block { height: 220px; width: 100%; margin-top: 14px; border-radius: 14px; }
-    @media (max-width: 760px) { .sk-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sk-block { height: 160px; } }
+    .sk-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+    .sk-row.sk-row-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .sk-row .sk { height: 84px; border-radius: 14px; }
+    .sk-charts-2 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+    .sk-charts-2 .sk-block { margin-top: 0; height: 270px; }
+    .sk-block { height: 240px; width: 100%; margin-top: 14px; border-radius: 14px; }
+    @media (max-width: 900px) { .sk-row.sk-row-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .sk-charts-2 { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 760px) { .sk-row, .sk-row.sk-row-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sk-block { height: 170px; } }
     .sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 14px; margin-top: 14px; }
     .sk-card { height: 132px; border-radius: 14px; }
     .sk-card.tall { height: 360px; }
@@ -458,6 +647,8 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .sk-field.tall { height: 120px; }
     .sk-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; margin-top: 18px; }
     /* The shapes of the dashboard's page skeletons (DashGuildLayout picks one per page: stats, grid, list, form, editor). */
+    .dgl-sk { display: flex; flex-direction: column; width: 100%; max-width: none !important; min-height: calc(100dvh - 140px); box-sizing: border-box; }
+    .dgl-sk-fill { flex: 1 1 auto; width: 100%; min-height: 180px; margin-top: 16px; border-radius: 16px; }
     .dgl-sk .dgl-sk-title { margin: 0 0 18px; opacity: .92; }
     .sk-tabs { height: 44px; border-radius: 14px; margin-bottom: 18px; }
     .sk-toolbar { display: flex; gap: 10px; margin-bottom: 16px; }
@@ -497,14 +688,14 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     body.dashboard-motion select:disabled, body.dashboard-motion input:disabled { opacity: 0.55; cursor: not-allowed; }
     body.dashboard-motion .btn { transition: transform var(--press-out, .24s) var(--press-ease-out, ease), opacity 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease; }
     body.dashboard-motion .btn:focus-visible, body.dashboard-motion button:focus-visible, body.dashboard-motion a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    body.dashboard-motion .dgl-content :is([class$="-card"], [class*="-card "]) { transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.16,1,0.3,1); }
-    body.dashboard-motion .dgl-content :is([class$="-card"], [class*="-card "]):hover { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); box-shadow: 0 10px 28px -22px color-mix(in srgb, var(--accent) 70%, transparent); }
+    /* Dashboard containers keep their surface unchanged on hover; controls inside them still respond normally. */
+    body.dashboard-motion .dgl-content :is([class$="-card"], [class*="-card "]):hover { border-color: var(--border) !important; box-shadow: none !important; }
     /* Every button answers a press, on the site and in the dashboard. */
     .btn:not(:disabled):active { transform: translateY(0) scale(var(--press-scale, .97)); transition-duration: var(--press-in, .09s); transition-timing-function: var(--press-ease-in, ease-out); }
     .btn-ghost { transition: transform var(--press-out, .24s) var(--press-ease-out, ease), background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
     .btn-ghost:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
     @keyframes dglEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-    body.dashboard-motion .dgl-content > :not(.dgl-sk) { animation: dglEnter 0.32s cubic-bezier(0.2, 0.7, 0.3, 1) backwards; }
+    body.dashboard-motion .dgl-content > :not(.dgl-sk) { animation: dglEnter 0.4s cubic-bezier(0.2, 0.7, 0.3, 1) backwards; }
     body.dashboard-motion .dgl-content > :nth-child(2) { animation-delay: 0.03s; }
     body.dashboard-motion .dgl-content > :nth-child(3) { animation-delay: 0.06s; }
     body.dashboard-motion .dgl-content > :nth-child(4) { animation-delay: 0.09s; }
@@ -546,13 +737,12 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     body:is(.public-body, .dashboard-motion).motion-ready main > section,
     body:is(.public-body, .dashboard-motion).motion-ready main > article {
       opacity: 0;
-      transform: translateY(28px) scale(0.985);
-      transition: opacity 0.8s cubic-bezier(0.16,1,0.3,1), transform 0.8s cubic-bezier(0.16,1,0.3,1);
-      transition-delay: calc(var(--motion-index, 0) * 65ms);
-      will-change: opacity, transform;
+      transform: translateY(12px);
+      transition: opacity 0.4s ease-out, transform 0.4s ease-out;
+      transition-delay: calc(var(--motion-index, 0) * 35ms);
     }
     body:is(.public-body, .dashboard-motion).motion-ready main > section:nth-child(even),
-    body:is(.public-body, .dashboard-motion).motion-ready main > article:nth-child(even) { transform: translateY(28px) scale(0.985); }
+    body:is(.public-body, .dashboard-motion).motion-ready main > article:nth-child(even) { transform: translateY(12px); }
     body:is(.public-body, .dashboard-motion).motion-ready main > section.motion-visible,
     body:is(.public-body, .dashboard-motion).motion-ready main > article.motion-visible { opacity: 1; transform: none; }
     body:is(.public-body, .dashboard-motion).motion-ready .motion-child {
@@ -567,7 +757,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       --motion-final-opacity: 1;
       opacity: var(--motion-final-opacity);
       transform: none;
-      will-change: opacity, transform;
+      will-change: auto;
     }
     body:is(.public-body, .dashboard-motion).motion-ready .motion-visible .motion-item {
       animation: publicItemIn 0.58s cubic-bezier(0.16,1,0.3,1) both;
@@ -625,7 +815,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     }
 
     header.nav { position: sticky; top: 0; z-index: 40; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border-soft); }
-    .nav-inner { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; max-width: 1120px; margin: 0 auto; }
+    .nav-inner { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; max-width: var(--site-w); margin: 0 auto; }
     .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; font-family: var(--serif); font-size: 19px; font-weight: 600; color: var(--text); }
     .brand img { height: 28px; width: 28px; object-fit: contain; }
     nav.links { display: flex; align-items: center; gap: 30px; }
@@ -656,28 +846,41 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .dgl-varbtn:hover { color: var(--text); border-color: var(--text-dim); }
     .dgl-varbtn-caret { transition: transform 0.12s ease; }
     .dgl-varbtn.open .dgl-varbtn-caret { transform: rotate(180deg); }
-    .dgl-varmenu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px; width: 340px; max-height: 420px; overflow-y: auto; box-shadow: 0 14px 30px -12px rgba(0,0,0,0.4); }
-    .dgl-varmenu-hint { font-size: 10.5px; color: var(--text-dim); margin: 2px 4px 10px; line-height: 1.4; }
-    .dgl-varmenu-group-label { font-size: 10px; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; margin: 10px 4px 4px; }
-    .dgl-varmenu-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; background: transparent; border: none; text-align: left; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
-    .dgl-varmenu-row:hover { background: var(--card-hover); }
-    .dgl-varmenu-row code { font-family: var(--mono); color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 4px; flex-shrink: 0; font-size: 11px; }
-    .dgl-varmenu-row span { color: var(--text-dim); font-size: 11px; text-align: right; }
+    .dgl-varmenu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 8px; width: 360px; max-height: min(400px, calc(100vh - 24px)); overflow: hidden; box-shadow: 0 14px 30px -12px rgba(0,0,0,0.4); }
+    .dgl-varmenu[hidden] { display: none; }
+    .dgl-varmenu-toolbar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 2px 2px 8px; background: var(--card); border-bottom: 1px solid var(--border-soft); }
+    .dgl-varmenu-toolbar input { min-width: 0; width: 100%; height: 34px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; background: var(--bg-raise); color: var(--text); font: 12px var(--sans); }
+    .dgl-varmenu-toolbar input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+    .dgl-varmenu-toolbar [data-varmenu-count] { min-width: 24px; color: var(--text-dim); font: 10px var(--mono); text-align: right; }
+    .dgl-varmenu-hint { font-size: 10.5px; color: var(--text-dim); margin: 8px 4px; line-height: 1.4; }
+    .dgl-varmenu-list { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+    .dgl-varmenu-group { padding: 0 2px 2px; }
+    .dgl-varmenu-group-label { position: sticky; top: 0; z-index: 1; font-size: 9.5px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; padding: 8px 6px 4px; background: var(--card); }
+    .dgl-varmenu-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 8px; width: 100%; background: transparent; border: 1px solid transparent; text-align: left; padding: 6px; border-radius: 7px; cursor: pointer; }
+    .dgl-varmenu-row:hover, .dgl-varmenu-row:focus-visible { background: var(--card-hover); border-color: var(--border); outline: none; }
+    .dgl-varmenu-row[hidden], .dgl-varmenu-group[hidden] { display: none; }
+    .dgl-varmenu-row code { justify-self: start; max-width: 100%; overflow-wrap: anywhere; font-family: var(--mono); color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 5px; font-size: 10.5px; }
+    .dgl-varmenu-row span { color: var(--text-dim); font-size: 10.5px; text-align: left; line-height: 1.35; }
+    .dgl-varmenu-empty { padding: 14px 8px; margin: 0; text-align: center; color: var(--text-dim); font-size: 12px; }
+    .dgl-varmenu-empty[hidden] { display: none; }
+    .dgl-varmenu-footnote { border-top: 1px solid var(--border-soft); font-size: 10px; color: var(--text-dim); margin: 6px 2px 0; padding: 8px 2px 2px; line-height: 1.4; }
     .dgl-varmenu-row.copied code { background: var(--green-soft); color: var(--green); }
+    @media (max-width: 520px) { .dgl-varmenu { width: min(360px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 24px)); } }
 
-    .dgl-ms { position: relative; width: 100%; }
+    .dgl-ms { position: relative; width: 100%; max-width: var(--dash-control-max, 560px); }
     .dgl-ms-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .dgl-ms-chips:empty { display: none; }
     .dgl-ms-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: var(--accent); border-radius: 7px; padding: 4px 6px 4px 10px; font-size: 12px; font-weight: 500; max-width: 100%; }
     .dgl-ms-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dgl-ms-chip-remove { border: none; background: transparent; color: inherit; opacity: 0.7; cursor: pointer; display: flex; align-items: center; padding: 2px; border-radius: 4px; flex-shrink: 0; }
     .dgl-ms-chip-remove:hover { opacity: 1; background: rgba(0,0,0,0.12); }
-    .dgl-ms-control { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--bg-raise); cursor: text; }
+    .dgl-ms-control { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text) 14%, var(--border)); border-radius: 8px; padding: 7px 13px; background: var(--bg-raise); cursor: text; }
     .dgl-ms-control:focus-within { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
     .dgl-ms-input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--text); font-family: var(--sans); font-size: 12.5px; padding: 0; }
     .dgl-ms-input:focus { outline: none; }
     /* The field inside the box of a list is bare: the box has the border and the ring, so no page's rules for inputs draw a second box inside it. */
     .dgl-ms .dgl-ms-input, .dgl-ms .dgl-ms-input:hover, .dgl-ms .dgl-ms-input:focus, .dgl-ms .dgl-ms-input:focus-visible { border: 0 !important; border-radius: 0 !important; padding: 0 !important; background: transparent !important; box-shadow: none !important; outline: none !important; }
+    .dgl-ms .dgl-ms-control > .dgl-ms-input { background: transparent !important; }
     .dgl-ms-caret { flex-shrink: 0; color: var(--text-dim); transition: transform 0.12s ease; }
     .dgl-ms.open .dgl-ms-caret { transform: rotate(180deg); }
     /* The row that holds an open list goes above the rows after it: a row with an animation or transform is a layer of its own, and without this the next fields were drawn over the list. */
@@ -721,13 +924,18 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .dgl-ms-group.has-emoji { display: flex; align-items: center; gap: 6px; }
     .dgl-ms-group .dgl-cat-emoji { font-size: 15px; line-height: 1; letter-spacing: 0; }
     /* A select that its page did not style is not the grey box of the browser: it takes the look of the other fields (a page's own rules win, this has no weight). */
-    :where(#dgl-content, .dgl-content) select:not([multiple]) { appearance: none; -webkit-appearance: none; background-color: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 32px 8px 10px; font-family: var(--sans); font-size: 13.5px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f9c' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; max-width: 100%; }
+    :where(#dgl-content, .dgl-content) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]), select:not([multiple])) { max-width: min(100%, var(--dash-control-max, 560px)); box-sizing: border-box; }
+    :where(#dgl-content, .dgl-content) textarea { max-width: 100%; box-sizing: border-box; }
+    /* A field label must not keep a larger click target than its capped control. */
+    :where(#dgl-content, .dgl-content) label:has(> input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]), > select:not([multiple]), > textarea) { width: min(100%, var(--dash-control-max, 560px)); pointer-events: none; }
+    :where(#dgl-content, .dgl-content) label:has(> input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]), > select:not([multiple]), > textarea) > :is(input, select, textarea) { pointer-events: auto; }
+    :where(#dgl-content, .dgl-content) select:not([multiple]) { appearance: none; -webkit-appearance: none; background-color: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 32px 8px 10px; font-family: var(--sans); font-size: 13.5px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f9c' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; max-width: min(100%, var(--dash-control-max, 560px)); }
     :where(#dgl-content, .dgl-content) select:not([multiple]):focus-visible { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
     .dgl-ms-empty { padding: 8px 9px; font-size: 12px; color: var(--text-dim); font-style: italic; }
     .theme-toggle { width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; }
     .theme-toggle:hover { color: var(--text); border-color: var(--text-dim); }
     .lang-switch { position: relative; }
-    .lang-menu { display: none; position: absolute; top: calc(100% + 8px); right: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 6px; min-width: 212px; box-shadow: 0 14px 30px -12px rgba(0,0,0,0.4); z-index: 50; }
+    .lang-menu { display: none; position: absolute; top: calc(100% + 8px); right: 0; background: color-mix(in srgb, var(--card) 68%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.65); backdrop-filter: blur(24px) saturate(1.65); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 14px; padding: 6px; min-width: 212px; box-shadow: 0 18px 38px -12px rgba(0,0,0,0.55), 0 1px 0 rgba(255,255,255,0.08) inset; z-index: 50; }
     .lang-menu.open { display: block; }
     .lang-menu a { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 10px; border-radius: 10px; font-size: 14px; color: var(--text-muted); text-decoration: none; white-space: nowrap; }
     .lang-menu a:hover { background: var(--card-hover); color: var(--text); }
@@ -794,7 +1002,9 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .sec-head p { color: var(--text-muted); font-size: 16px; max-width: 54ch; }
 
     footer { border-top: 1px solid var(--border-soft); padding: 60px 0 34px; }
-    .foot-grid { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 40px; margin-bottom: 46px; }
+    .foot-grid { display: grid; grid-template-columns: 1.3fr 2fr 1fr 1fr 1fr; gap: 40px; margin-bottom: 46px; }
+    .foot-list { column-count: 2; column-gap: 28px; }
+    .foot-list a { break-inside: avoid; }
     .foot-brand { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; font-family: var(--serif); font-size: 17px; font-weight: 600; }
     .foot-brand img { height: 22px; width: 22px; object-fit: contain; }
     .foot-desc { font-size: 13.5px; color: var(--text-dim); max-width: 30ch; }
@@ -803,6 +1013,9 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .foot-col a:hover { color: var(--text); }
     .foot-col .foot-disabled { color: var(--text-dim); }
     .foot-badge { font-family: var(--mono); font-style: normal; font-size: 9px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); background: var(--border-soft); padding: 1px 5px; border-radius: 5px; }
+    .foot-powered { margin: 0; padding-top: 14px; text-align: center; font-size: 12.5px; color: var(--text-dim); }
+    .foot-powered a { color: var(--text-muted); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border); transition: color 0.15s ease; }
+    .foot-powered a:hover { color: var(--text); }
     .foot-bottom { display: flex; justify-content: space-between; align-items: center; padding-top: 26px; border-top: 1px solid var(--border-soft); font-size: 12.5px; color: var(--text-dim); }
 
     .nav-burger {
@@ -847,13 +1060,44 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .mnav-group[open]::details-content { block-size: auto; opacity: 1; }
     .mobile-nav-link :global(svg) { color: var(--text-dim); flex-shrink: 0; }
     .mnav-foot { flex: none; padding: 6px 20px calc(12px + env(safe-area-inset-bottom, 0px)); }
-    .mobile-nav-cta { justify-content: center; width: 100%; min-height: 48px; }
     .mnav-lang { flex: 1 1 auto; min-width: 0; }
     .mnav-lang .mnav-menu { top: calc(100% + 8px); bottom: auto; left: 0; right: auto; }
     .mnav-theme { flex: none; display: grid; place-items: center; width: 46px; min-height: 46px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; }
     .mnav-theme:hover { color: var(--text); border-color: var(--text-dim); background: var(--card-hover); }
 
     .nav-actions { display: flex; align-items: center; gap: 12px; }
+    /* The bar is three columns: the logo, the links and the buttons. The links sit in the middle of the bar (the old space-between put them in the middle of what was left
+       between a small logo and a wide group of buttons, so they drifted to the left). The side columns are as wide as the wider side needs: when the bar has room for both
+       to be equal the links are exactly in the middle, and when it does not they only move as much as needed (never over the buttons). */
+    @media (min-width: 881px) {
+      header.nav .nav-inner { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); column-gap: 16px; }
+      header.nav .nav-inner > .brand { justify-self: start; }
+      header.nav .nav-inner > .nav-actions { justify-self: end; }
+    }
+    /* Every button of the bar is the same size and has the same corner (the language and the theme were 34px and 8px, the account and Add to Discord 38px and 11px). */
+    header.nav .nav-actions .theme-toggle { width: 38px; height: 38px; border-radius: 11px; }
+    /* On a big window the bar is drawn bigger with the rest of the page (--wide, see the top of this file), so its buttons are not small in a wide bar. */
+    /* A laptop window (1300 to 1600px): the bar takes up to 1400px so the links fit in the middle between the logo and the buttons. */
+    @media (min-width: 1300px) and (max-width: 1599px) { body.public-body header.nav { width: min(calc(100% - 28px), 1400px); } }
+    @media (min-width: 1600px) {
+      /* A little wider than the pages (60px) so the bigger links and buttons fit with the links in the middle. */
+      body.public-body header.nav { width: min(calc(100% - 28px), calc(var(--site-w) + 140px)); }
+      body header.nav .nav-inner { padding-inline: calc(12px * var(--wide)); column-gap: calc(16px * var(--wide)); }
+      body header.nav .brand { font-size: calc(19px * var(--wide)); gap: calc(9px * var(--wide)); }
+      body header.nav .brand img { width: calc(28px * var(--wide)); height: calc(28px * var(--wide)); }
+      body header.nav nav.links { gap: calc(3px * var(--wide)); }
+      body header.nav nav.links a, body header.nav .mega-trigger { font-size: calc(14.5px * var(--wide)); padding: calc(8px * var(--wide)) calc(11px * var(--wide)); }
+      body header.nav .nav-actions { gap: calc(12px * var(--wide)); }
+      body header.nav .nav-actions .theme-toggle { width: calc(38px * var(--wide)); height: calc(38px * var(--wide)); }
+      body header.nav .nav-actions .theme-toggle svg { width: calc(16px * var(--wide)); height: calc(16px * var(--wide)); }
+      body header.nav .nav-actions .flag-round { width: calc(20px * var(--wide)); height: calc(20px * var(--wide)); }
+      body header.nav .nav-actions .nav-login, body header.nav .nav-actions .nav-profile-btn { min-height: calc(38px * var(--wide)); font-size: calc(0.9rem * var(--wide)); }
+      body header.nav .nav-actions .nav-account { min-width: calc(140px * var(--wide)); }
+      body header.nav .nav-actions .nav-account[data-state="guest"] { min-width: 0; }
+      body header.nav .nav-actions .nav-avatar { width: calc(28px * var(--wide)); height: calc(28px * var(--wide)); }
+      body header.nav .nav-actions .specular-button--sm { min-height: calc(38px * var(--wide)); padding: calc(10px * var(--wide)) calc(18px * var(--wide)); font-size: calc(0.9rem * var(--wide)); }
+    }
+    @media (min-width: 2300px) { body.public-body header.nav { width: min(calc(100% - 28px), calc(var(--site-w) + 220px)); } }
     /* The whole bar (links, language, theme, Login or profile, Add to Discord) stays on one line from 881px up; only below that the burger menu takes over.
        The room is made in two steps. The language is always just its flag; up to 1180px Login and the profile shrink to an icon and a picture (see NavAccount.astro). */
     @media (max-width: 1180px) {
@@ -879,6 +1123,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       /* The shine button brings its own display rule; the bar's version (specific, and !important) wins whichever stylesheet loads last, so Add to Discord never shows in the phone bar (it is in the menu). */
       header.nav .nav-actions .nav-desktop-only { display: none !important; }
       .foot-grid { grid-template-columns: 1fr 1fr; }
+      .foot-grid > :first-child, .foot-col-wide { grid-column: 1 / -1; }
     }
     @media (max-width: 560px) {
       body.public-body header.nav .nav-inner { padding: 9px 14px; gap: 10px; }
@@ -886,6 +1131,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       body.public-body .brand img { width: 28px; height: 28px; }
       body.public-body header.nav .nav-inner > div:last-child { gap: 8px; }
       body.public-body .nav-burger { width: 42px; height: 42px; border-radius: 10px; }
+      body.public-body header.nav .nav-actions .theme-toggle { width: 42px; height: 42px; border-radius: 10px; }
       body.public-body .mnav-scroll, body.public-body .mnav-foot { padding-left: 14px; padding-right: 14px; }
       .mega-panel { width: 90vw; left: 0; transform: none; grid-template-columns: 1fr; }
       .mega-brand { border-right: none; border-bottom: 1px solid var(--border-soft); flex-direction: row; align-items: center; padding: 8px 4px 14px; }
@@ -894,7 +1140,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     }
 
     .cookie-banner {
-      position: fixed; bottom: 20px; right: 20px; z-index: 100; width: 300px;
+      position: fixed; bottom: 20px; left: 20px; z-index: 100; width: 300px; box-sizing: border-box; max-width: calc(100vw - 40px);
       background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
       box-shadow: 0 24px 48px -20px rgba(0,0,0,0.55);
     }
@@ -913,6 +1159,8 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .cookie-btn-outline:hover { color: var(--text); border-color: var(--text-dim); }
     .cookie-privacy-link { display: block; text-align: center; margin-top: 12px; font-size: 12px; color: var(--accent); text-decoration: none; }
     .cookie-privacy-link:hover { text-decoration: underline; }
+    .cookie-settings { display: block; padding: 0; border: 0; background: none; color: var(--text-muted); font: inherit; text-align: left; cursor: pointer; }
+    .cookie-settings:hover { color: var(--text); }
 
     @media (max-width: 400px) {
       .cookie-banner { left: 12px; right: 12px; width: auto; bottom: 12px; }
@@ -935,12 +1183,22 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     }
     *, *::before, *::after { -webkit-tap-highlight-color: transparent; }
     :is(button, [role="button"], [role="tab"], [role="menuitem"], summary, .btn, input[type="submit"], input[type="button"], label[for], a[class]) { touch-action: manipulation; }
-    :where(button, [role="button"], [role="tab"], [role="menuitem"], summary, input[type="submit"], input[type="button"], label[for], a[href]) { transition: transform var(--press-out) var(--press-ease-out), filter var(--press-out) var(--press-ease-out); }
+    :where(button, [role="button"], [role="tab"], [role="menuitem"], summary, input[type="submit"], input[type="button"], a[href]) { transition: transform var(--press-out) var(--press-ease-out), filter var(--press-out) var(--press-ease-out); }
     :where(button, [role="button"], [role="tab"], [role="menuitem"], summary, input[type="submit"], input[type="button"], a[href]):active:not(:disabled):not([aria-disabled="true"]) { transform: scale(var(--press-scale)); filter: brightness(var(--press-dim)); transition-duration: var(--press-in); transition-timing-function: var(--press-ease-in); }
-    :where(label[for], summary, a[class*="card"], button[class*="card"], [role="button"][class*="card"]):active:not(:disabled) { transform: scale(var(--press-scale-wide)); filter: none; }
+    :where(summary, a[class*="card"], button[class*="card"], [role="button"][class*="card"]):active:not(:disabled) { transform: scale(var(--press-scale-wide)); filter: none; }
+    /* Disclosure and menu triggers change their contents or open a panel; keep them steady on press instead of shrinking the whole control. */
+    :where(button[aria-expanded], [role="button"][aria-expanded], button[aria-haspopup], [role="button"][aria-haspopup], .ebr-sec-toggle):active:not(:disabled):not([aria-disabled="true"]) { transform: none; filter: none; transition-duration: var(--press-out); transition-timing-function: var(--press-ease-out); }
     /* Wide rows (menus, sidebars) never scale: a scaled row slides its left-aligned text sideways and back. They answer a press with a soft highlight
        instead (each row sets its own background), and nothing moves. */
     :is(.mnav-row, .mobile-nav-link, .mnav-menu a, .dgl-link, .dgl-label, .dme-link):active { transform: none !important; filter: none !important; }
+    /* Disclosure and expandable controls never shrink or dim on click. Keep this global so every dashboard section
+       gets the same steady press behavior without page-specific overrides. */
+    body :is(details > summary, button[aria-expanded], [role="button"][aria-expanded], button[aria-haspopup], [role="button"][aria-haspopup]):active:not(:disabled):not([aria-disabled="true"]) {
+      transform: none !important;
+      filter: none !important;
+      transition-duration: var(--press-out) !important;
+      transition-timing-function: var(--press-ease-out) !important;
+    }
     @media (prefers-reduced-motion: reduce) { :root { --press-scale: 1; --press-scale-wide: 1; --press-dim: 1; --press-in: 1ms; --press-out: 1ms; } }
   </style>
   <style is:global>
@@ -950,14 +1208,43 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     .btn:focus-visible, .nav-burger:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .btn:active, .nav-burger:active { transform: scale(var(--press-scale, .97)); filter: brightness(var(--press-dim, .93)); }
     input[type="checkbox"], input[type="radio"], input[type="range"], progress { accent-color: var(--green); }
-    /* In the dashboard the buttons that do something (save, add, confirm) are green and the ones that delete are red; the peach stays for the brand,
-       links and focus. One rule here covers every page, so no page decides its own. */
-    #dgl-content :is(.btn-accent, .btn-primary, .ct-btn-primary, .cc-btn-primary):not(:disabled) { background: var(--green); border-color: var(--green); color: var(--green-ink); }
-    #dgl-content :is(.btn-accent, .btn-primary):not(:disabled):hover { box-shadow: 0 8px 22px -10px color-mix(in srgb, var(--green) 70%, transparent); }
+    /* Dashboard action buttons, selected controls and status tracks use the green accent. */
+    #dgl-content :is(.btn-accent, .btn-primary, .ct-btn-primary, .cc-btn-primary):not(:disabled) { background: var(--green) !important; border-color: var(--green) !important; color: var(--green-ink) !important; }
+    #dgl-content :is(.btn-accent, .btn-primary):not(:disabled):hover { box-shadow: 0 8px 22px -10px color-mix(in srgb, var(--green) 70%, transparent) !important; }
+    #dgl-content .sx-switch input:checked ~ .sx-toggle,
+    #dgl-content .sx-toggle-only input:checked + .sx-toggle,
+    #dgl-content .sx-panel-head input:checked ~ .sx-toggle,
+    #dgl-content input.dfx-t:checked,
+    #dgl-content .fd-switch input:checked + i,
+    #dgl-content .lv-switch input:checked + span,
+    #dgl-content .se-switch input:checked + .se-toggle { background-color: var(--green) !important; }
+    #dgl-content :is(.sx-switch, .dfx-master, .dfx-switch):has(input:checked) { border-color: color-mix(in srgb, var(--green) 48%, var(--border)) !important; }
+    #dgl-content :is(button, a, [role="tab"], [role="button"]).active,
+    #dgl-content :is(button, [role="tab"], [role="button"])[aria-pressed="true"],
+    #dgl-content :is(button, [role="tab"], [role="button"])[aria-selected="true"] { background-color: var(--green-soft) !important; border-color: color-mix(in srgb, var(--green) 48%, var(--border)) !important; color: var(--green) !important; }
     #dgl-content :is(.ct-btn, .cc-btn):not(.ct-btn-primary):not(.cc-btn-primary):hover { border-color: var(--text-dim); }
     #dgl-content :is(.ct-btn-danger, .cc-btn-danger, .pe-danger, .md-case-delete, .sa-delete):hover { border-color: var(--red); background: var(--red-soft); color: var(--red); }
     /* The red is the background and the mark (border, icon); the text stays light and easy to read (see --red-text). */
     #dgl-content .btn-danger { background: color-mix(in srgb, var(--red) 20%, var(--bg-raise, transparent)); color: var(--red-text); border-color: color-mix(in srgb, var(--red) 70%, var(--border)); }
+    /* Keep buttons clean: backgrounds come from their component, with no site-wide gradient or bevel overlay. */
+    :is(.btn, button.btn, a.btn, .home-cta-primary, .home-cta-glass, .closing-btn, .pr-cta-primary, .pr-cta-ghost, .pr-select-srv-btn, .pa-copy, .dl-login, #dgl-content .ct-btn, #dgl-content .cc-btn):not(:disabled) { background-image: none; box-shadow: none; }
+    :is(.btn-primary, .btn-accent, .home-cta-primary, .closing-btn-primary, .pr-cta-primary, #dgl-content .ct-btn-primary, #dgl-content .cc-btn-primary):not(:disabled) { background-image: none; box-shadow: none; }
+    :is(.btn-ghost, .home-cta-glass, .pr-cta-ghost, .pa-copy):not(:disabled) {
+      background-color: color-mix(in srgb, var(--card) 74%, transparent);
+      border-color: color-mix(in srgb, var(--text) 16%, var(--border));
+    }
+    :is(.btn-ghost, .home-cta-glass, .pr-cta-ghost, .pa-copy):not(:disabled):hover {
+      background-color: color-mix(in srgb, var(--card-hover) 88%, transparent);
+      border-color: color-mix(in srgb, var(--text) 26%, var(--border));
+    }
+    :is(.btn, .home-cta-primary, .home-cta-glass, .closing-btn, .pr-cta-primary, .pr-cta-ghost, .pr-select-srv-btn, .pa-copy, .dl-login, #dgl-content .ct-btn, #dgl-content .cc-btn):not(:disabled):active {
+      transform: translateY(1px) scale(0.99);
+      box-shadow: none;
+    }
+    :root[data-theme="light"] :is(.btn-ghost, .home-cta-glass, .pr-cta-ghost, .pa-copy):not(:disabled) {
+      background-image: none;
+      box-shadow: none;
+    }
     #dgl-content .btn-danger svg { color: var(--red); }
     #dgl-content .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 32%, var(--bg-raise, transparent)); border-color: var(--red); }
     /* While a switch is being saved a small ring turns inside its knob (the switch has already moved, nothing reloads): the same for every
@@ -1032,96 +1319,67 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     }
   </script>
 </head>
-<body class:list={{ 'dash-body': appShell, 'public-body': active !== 'dash', 'dashboard-motion': active === 'dash', 'skin-ash': skin === 'ash' }}>
+<body class:list={{ 'dash-body': appShell, 'public-body': active !== 'dash' || publicChrome, 'dashboard-motion': active === 'dash' && !publicChrome, 'skin-ash': skin === 'ash', 'has-vx-backdrop': useVxBackdrop }}>
+  {useVxBackdrop && (
+    <div class="vx-page-sky" aria-hidden="true">
+      <img src="/assets/hero-art-4.webp" alt="" loading="eager" decoding="sync" fetchpriority="high" draggable="false" />
+      <div class="vx-page-sky-fade"></div>
+    </div>
+  )}
   <DashLoader />
   {active === 'dash' && !appShell && <DashPanelKit />}
   <div class="page-transition" id="pageTransition" aria-hidden="true">
-    <img class="page-transition-mascot" src="/assets/mascot-icon.webp" alt="" />
+    <img class="page-transition-mascot" src="/assets/favicon-3d.png" alt="" />
   </div>
   <LiquidGlass />
+  {!hideNav && (<Fragment>
   <header class="nav">
     <div class="nav-inner">
       <a class="brand" href={`${base}/`} data-astro-prefetch="hover">
-        <img src="/assets/mascot-icon.webp" alt="" />
+        <img src="/assets/favicon-3d.png" alt="" width="24" height="24" loading="eager" decoding="sync" fetchpriority="high" />
         Petto
       </a>
       <nav class="links">
         <div class="mega">
           <button class="mega-trigger" id="productTrigger" aria-expanded="false">
-            {t.nav.product}
+            {NAV_COPY.resources}
             <InlineIcon name="ph:caret-down" class="mega-caret" width="12" height="12" />
           </button>
-          <div class="mega-panel" id="productPanel">
-            <div class="mega-brand">
-              <img src="/assets/mascot-icon.webp" alt="" />
-              <div class="mega-brand-name">Petto</div>
-              <p class="mega-brand-tag">{t.nav.menu.product.tagline}</p>
-            </div>
-            <div class="mega-list">
-              {t.nav.menu.product.items.map((it) => (
-                it.href && String(it.href) !== '#' ? (
-                  <a class="mega-item" href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>
-                    <NavIcon name={it.icon} class="mega-ic" />
-                    <span class="mega-item-body">
-                      <span class="mega-item-title">{it.title}{badgeOf(it) && <em class="mega-badge">{badgeOf(it)}</em>}</span>
-                      <span class="mega-item-desc">{it.desc}</span>
-                    </span>
-                  </a>
-                ) : (
-                  <span class="mega-item disabled">
-                    <NavIcon name={it.icon} class="mega-ic" />
-                    <span class="mega-item-body">
-                      <span class="mega-item-title">{it.title}{badgeOf(it) && <em class="mega-badge">{badgeOf(it)}</em>}</span>
-                      <span class="mega-item-desc">{it.desc}</span>
-                    </span>
+          <div class="mega-panel mega-panel-vetox" id="productPanel">
+            <div class="mega-grid-2">
+              {NAV_RESOURCES.map((it) => (
+                <a class="mega-card-item" href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>
+                  <span class="mega-tile"><NavIcon name={it.icon} width="18" height="18" /></span>
+                  <span class="mega-item-body">
+                    <span class="mega-item-title">{it.title}</span>
+                    <span class="mega-item-desc">{it.desc}</span>
                   </span>
-                )
+                </a>
               ))}
             </div>
           </div>
         </div>
         <div class="mega">
           <button class="mega-trigger" id="communityTrigger" aria-expanded="false">
-            {t.nav.community}
+            {t.nav.premium}
             <InlineIcon name="ph:caret-down" class="mega-caret" width="12" height="12" />
           </button>
-          <div class="mega-panel mega-panel-wide" id="communityPanel">
-            <div class="mega-brand">
-              <img src="/assets/mascot-icon.webp" alt="" />
-              <div class="mega-brand-name">Petto</div>
-              <p class="mega-brand-tag">{t.nav.menu.community.tagline}</p>
-            </div>
-            <div class="mega-list mega-list-wide">
-              {t.nav.menu.community.items.map((it) => (
-                it.href && String(it.href) !== '#' ? (
-                  <a class="mega-item" href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>
-                    <NavIcon name={it.icon} class="mega-ic" />
-                    <span class="mega-item-body">
-                      <span class="mega-item-title">{it.title}{badgeOf(it) && <em class="mega-badge">{badgeOf(it)}</em>}</span>
-                      <span class="mega-item-desc">{it.desc}</span>
-                    </span>
-                  </a>
-                ) : (
-                  <span class="mega-item disabled">
-                    <NavIcon name={it.icon} class="mega-ic" />
-                    <span class="mega-item-body">
-                      <span class="mega-item-title">{it.title}{badgeOf(it) && <em class="mega-badge">{badgeOf(it)}</em>}</span>
-                      <span class="mega-item-desc">{it.desc}</span>
-                    </span>
+          <div class="mega-panel mega-panel-vetox mega-panel-pricing" id="communityPanel">
+            <div class="mega-grid-1">
+              {NAV_PRICING.map((it) => (
+                <a class="mega-card-item" href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>
+                  <span class="mega-tile mega-tile-gold"><NavIcon name={it.icon} width="18" height="18" /></span>
+                  <span class="mega-item-body">
+                    <span class="mega-item-title">{it.title}</span>
+                    <span class="mega-item-desc">{it.desc}</span>
                   </span>
-                )
+                </a>
               ))}
             </div>
           </div>
         </div>
-        <a href="https://wiki.petto.sbs" target="_blank" rel="noopener">{t.nav.docs}</a>
-        <a class="premium-link" href={`${base}/premium`} data-astro-prefetch="hover">
-          <InlineIcon name="ph:crown-fill" width="14" height="14" />
-          <span class="premium-shine">{t.nav.premium}</span>
-        </a>
-        <a class="status-link" href={`${base}/status`} data-astro-prefetch="hover" aria-label={t.nav.status} title={t.nav.status}>
-          <span class="status-dot"></span>
-        </a>
+        <a href={`${base}/commands`} data-astro-prefetch="hover" class:list={{ active: currentRoute.startsWith('/commands') }}>{t.nav.commands}</a>
+        <a href={`${base}/status`} data-astro-prefetch="hover" class:list={{ active: currentRoute.startsWith('/status') }}>{t.nav.status}</a>
       </nav>
       <div class="nav-actions">
         <div class="lang-switch">
@@ -1137,14 +1395,10 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
             ))}
           </div>
         </div>
-        <button class="theme-toggle nav-desktop-only" id="themeToggle" aria-label="Toggle theme" title="Toggle theme">
+        <button class="theme-toggle nav-desktop-only nav-theme-hidden" id="themeToggle" aria-label="Toggle theme" title="Toggle theme">
           <InlineIcon name="ph:sun-fill" id="themeIcon" width="16" height="16" />
         </button>
         <NavAccount lang={lang} variant="bar" />
-        {/* The dashboard draws the same button without its animated shine, so no React or WebGL loads for it there. */}
-        {staticCta
-          ? <SpecularButton className="nav-desktop-only" size="sm" href="https://petto.sbs/invite" target="_blank" rel="noopener" transparent tint="#ffffff" tintOpacity={0} baseColor="#bfc4d2" textColor="var(--text)" lineColor="#ffffff" intensity={1.2} speed={0.8} radius={11}>{t.nav.addToDiscord}</SpecularButton>
-          : <SpecularButton client:idle className="nav-desktop-only" size="sm" href="https://petto.sbs/invite" target="_blank" rel="noopener" transparent tint="#ffffff" tintOpacity={0} baseColor="#bfc4d2" textColor="var(--text)" lineColor="#ffffff" intensity={1.2} speed={0.8} radius={11}>{t.nav.addToDiscord}</SpecularButton>}
         <button class="nav-burger" id="navBurger" aria-label="Menu" aria-expanded="false" aria-controls="mobileNav">
           <InlineIcon name="ph:list" width="20" height="20" class="nav-burger-open-ic" />
           <InlineIcon name="ph:x" width="20" height="20" class="nav-burger-close-ic" />
@@ -1181,25 +1435,20 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
             </button>
           </div>
           <NavAccount lang={lang} variant="mobile" />
-          {staticCta
-            ? <SpecularButton className="mobile-nav-cta" size="md" href="https://petto.sbs/invite" target="_blank" rel="noopener" transparent tint="#ffffff" tintOpacity={0} baseColor="#bfc4d2" textColor="var(--text)" lineColor="#ffffff" intensity={1.2} speed={0.8} radius={11}>{t.nav.addToDiscord}</SpecularButton>
-            : <SpecularButton client:visible className="mobile-nav-cta" size="md" href="https://petto.sbs/invite" target="_blank" rel="noopener" transparent tint="#ffffff" tintOpacity={0} baseColor="#bfc4d2" textColor="var(--text)" lineColor="#ffffff" intensity={1.2} speed={0.8} radius={11}>{t.nav.addToDiscord}</SpecularButton>}
         </div>
         <div class="mnav-list">
-          {[{ key: 'product', title: t.nav.product, items: t.nav.menu.product.items }, { key: 'community', title: t.nav.community, items: t.nav.menu.community.items.filter((it) => it.href !== '/status') }].map((group) => (
-            <details class="mnav-group" name="mnav-group">
-              <summary class="mnav-row"><span>{group.title}</span><InlineIcon name="ph:caret-down" class="mnav-caret" width="16" height="16" /></summary>
-              <div class="mnav-sub">
-                {group.items.filter((it) => it.href && String(it.href) !== '#').map((it) => (
-                  <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined} class="mobile-nav-link">
-                    <NavIcon name={it.icon} width="16" height="16" />
-                    <span>{it.title}</span>
-                  </a>
-                ))}
-              </div>
-            </details>
-          ))}
-          <a href="https://wiki.petto.sbs" target="_blank" rel="noopener" class="mnav-row">{t.nav.docs}</a>
+          <details class="mnav-group" name="mnav-group">
+            <summary class="mnav-row"><span>{NAV_COPY.resources}</span><InlineIcon name="ph:caret-down" class="mnav-caret" width="16" height="16" /></summary>
+            <div class="mnav-sub">
+              {NAV_RESOURCES.map((it) => (
+                <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined} class="mobile-nav-link">
+                  <NavIcon name={it.icon} width="16" height="16" />
+                  <span>{it.title}</span>
+                </a>
+              ))}
+            </div>
+          </details>
+          <a href={`${base}/commands`} class="mnav-row" data-astro-prefetch="hover"><span>{t.nav.commands}</span></a>
           <a href={`${base}/premium`} class="mnav-row" data-astro-prefetch="hover"><span class="premium-shine">{t.nav.premium}</span></a>
           <a href={`${base}/status`} class="mnav-row" data-astro-prefetch="hover"><span>{t.nav.status}</span><span class="status-dot" aria-hidden="true"></span></a>
         </div>
@@ -1275,40 +1524,79 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       });
     })();
   </script>
+  </Fragment>)}
 
-  {active !== 'dash' && <GlassDock base={base} route={currentRoute} labels={{ home: 'Petto', commands: t.nav.commands, premium: t.nav.premium, status: t.nav.status, support: t.nav.support, account: 'Dashboard' }} />}
+  {(active !== 'dash' || publicChrome) && <GlassDock base={base} route={currentRoute} labels={{ home: 'Petto', commands: t.nav.commands, premium: t.nav.premium, status: t.nav.status, support: t.nav.support, account: 'Dashboard' }} />}
 
   <slot />
 
-  {showFooter && <footer id="footer">
+  {showFooter && (active !== 'dash' || publicChrome) && (
+    <section class="closing-scene" aria-labelledby="closing-cta-title">
+      <div class="closing-bg" aria-hidden="true">
+        <img src="/assets/premium-footer-sky.webp" alt="" class="closing-img" loading="lazy" />
+        <div class="closing-fade-top"></div>
+        <div class="closing-fade-bottom"></div>
+      </div>
+      <div class="wrap closing-inner">
+        <h2 id="closing-cta-title">{closingCta.title}</h2>
+        <p>{closingCta.desc}</p>
+        <div class="closing-actions">
+          <a class="closing-btn closing-btn-primary" href="https://petto.sbs/invite" target="_blank" rel="noopener">{closingCta.invite}</a>
+          <a class="closing-btn closing-btn-glass" href="https://petto.sbs/support" target="_blank" rel="noopener">{closingCta.support}</a>
+        </div>
+      </div>
+    </section>
+  )}
+
+  {showFooter && (active !== 'dash' || publicChrome) && <footer id="footer">
     <div class="wrap">
       <div class="foot-grid">
         <div>
-          <div class="foot-brand"><img src="/assets/mascot-icon.webp" alt="" />Petto</div>
+          <div class="foot-brand"><img src="/assets/favicon-3d.png" alt="" />Petto</div>
           <p class="foot-desc">{t.footer.desc}</p>
+          <div class="foot-socials">
+            <a class="foot-social-btn foot-social-discord" href="https://petto.sbs/support" target="_blank" rel="noopener" aria-label="Discord" title="Discord">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+            </a>
+            <a class="foot-social-btn foot-social-x" href="https://x.com/pettobot" target="_blank" rel="noopener" aria-label="X" title="X">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            </a>
+            <button type="button" class="foot-social-btn" id="footThemeToggle" aria-label="Toggle theme" title="Toggle theme">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            </button>
+          </div>
         </div>
         <div class="foot-col">
           <div class="ft">{t.footer.product}</div>
-          {t.nav.menu.product.items.filter(inFooter(FOOTER_PRODUCT)).map((it) => (
-            it.href && String(it.href) !== '#' ? (
-              <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>{it.title}{badgeOf(it) && <em class="foot-badge">{badgeOf(it)}</em>}</a>
-            ) : (
-              <span class="foot-disabled">{it.title}{badgeOf(it) && <em class="foot-badge">{badgeOf(it)}</em>}</span>
-            )
-          ))}
-          <a href={`${base}/premium`} class="foot-premium-link" data-astro-prefetch="hover">
-            <InlineIcon name="ph:crown-fill" width="14" height="14" />
-            <span class="premium-shine">{t.nav.premium}</span>
-          </a>
+          <div class="foot-list">
+            {FOOTER_PRODUCT_COMPACT.map((it) => (
+              it.premium ? (
+                <a href={`${base}${it.href}`} class="foot-premium-link" data-astro-prefetch="hover">
+                  <InlineIcon name="ph:crown-fill" width="14" height="14" />
+                  <span class="premium-shine">{it.title}</span>
+                </a>
+              ) : (
+                <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>{it.title}{it.badge && <em class="foot-badge">{it.badge}</em>}</a>
+              )
+            ))}
+          </div>
         </div>
         <div class="foot-col">
-          <div class="ft">{t.footer.community}</div>
-          {t.nav.menu.community.items.filter(inFooter(FOOTER_COMMUNITY)).map((it) => (
-            it.href && String(it.href) !== '#' ? (
-              <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>{it.title}{badgeOf(it) && <em class="foot-badge">{badgeOf(it)}</em>}</a>
-            ) : (
-              <span class="foot-disabled">{it.title}{badgeOf(it) && <em class="foot-badge">{badgeOf(it)}</em>}</span>
-            )
+          <div class="ft">{FOOTER_TOOLS_TITLE[lang]}</div>
+          {FOOTER_TOOLS.map((it) => (
+            <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))}>{it.title}{it.badge && <em class="foot-badge">{it.badge}</em>}</a>
+          ))}
+        </div>
+        <div class="foot-col">
+          <div class="ft">{t.footer.supportTitle}</div>
+          {FOOTER_SUPPORT.slice(0, 5).map((it) => (
+            <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>{it.title}{it.badge && <em class="foot-badge">{it.badge}</em>}</a>
+          ))}
+        </div>
+        <div class="foot-col">
+          <div class="ft">{t.footer.team}</div>
+          {FOOTER_TEAM.map((it) => (
+            <a href={hrefFor(it.href)} data-astro-prefetch={prefetchFor(hrefFor(it.href))} target={isExternal(it.href) ? '_blank' : undefined} rel={isExternal(it.href) ? 'noopener' : undefined}>{it.title}{it.badge && <em class="foot-badge">{it.badge}</em>}</a>
           ))}
         </div>
         <div class="foot-col">
@@ -1316,11 +1604,32 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
           {t.footer.legalItems.map((it) => (
             <a href={`${base}${it.href}`} data-astro-prefetch="hover">{it.title}</a>
           ))}
+          <button type="button" class="cookie-settings" id="cookieSettings">{lang === 'es' ? 'Preferencias de cookies' : lang === 'pt-BR' ? 'Preferências de cookies' : 'Cookie settings'}</button>
         </div>
       </div>
       <div class="foot-bottom">
-        <span>{t.footer.copy}</span>
-        <span class="num" data-web-version title={buildTitle()}>{buildLabel()}</span>
+        <div class="foot-meta-left">
+          <span>{t.footer.copy}</span>
+          <span class="foot-meta-sep" aria-hidden="true">·</span>
+          <p class="foot-powered">{t.footer.poweredBy} <a href="https://cubepath.com" target="_blank" rel="noopener">CubePath</a> {t.footer.poweredAnd} <a href="https://discloud.com" target="_blank" rel="noopener">Discloud</a></p>
+          <span class="foot-meta-sep" aria-hidden="true">·</span>
+          <span class="num" data-web-version title={buildTitle()}>{buildLabel()}</span>
+        </div>
+        <details class="foot-lang" id="footLang">
+          <summary aria-label={langLabel}>
+            <img class="flag flag-round" src={langNow.flag} alt="" width="16" height="16" />
+            <span>{langWord}: <b>{langNow.label}</b></span>
+            <InlineIcon name="ph:caret-down" class="foot-lang-caret" width="12" height="12" />
+          </summary>
+          <div class="foot-lang-menu">
+            {langOptions.map((o) => (
+              <a href={languageHref(o.code)} data-set-lang={o.code} lang={o.code} aria-current={o.code === lang ? 'true' : undefined} class:list={{ active: o.code === lang }}>
+                <span class="lang-name"><img class="flag" src={o.flag} alt="" width="22" height="15" />{o.label}</span>
+                {o.code === lang && <InlineIcon width="13" height="13" name="ph:check-bold" />}
+              </a>
+            ))}
+          </div>
+        </details>
       </div>
     </div>
   </footer>}
@@ -1330,7 +1639,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     <div class="cookie-btns">
       <button type="button" class="cookie-btn cookie-btn-accent" id="cookieAccept">{cookieCopy.consent}</button>
       <button type="button" class="cookie-btn cookie-btn-ghost" id="cookieDecline">{cookieCopy.decline}</button>
-      <a class="cookie-btn cookie-btn-outline" href={`${base}/privacy`}>{cookieCopy.more}</a>
+      <button type="button" class="cookie-btn cookie-btn-outline" id="cookieNecessary">{cookieCopy.necessary}</button>
     </div>
     <a class="cookie-privacy-link" href={`${base}/privacy`}>{cookieCopy.privacy}</a>
   </div>
@@ -1425,7 +1734,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     var root = document.documentElement;
     var btn = document.getElementById('themeToggle');
     var stored = null;
-    try { stored = localStorage.getItem('petto-theme'); } catch (e) {}
+    if ((window as any).pettoPreferences.allowed()) try { stored = localStorage.getItem('petto-theme'); } catch (e) {}
     if (stored) root.setAttribute('data-theme', stored);
 
     function currentTheme() {
@@ -1435,30 +1744,63 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     function toggleTheme() {
       var next = currentTheme() === 'dark' ? 'light' : 'dark';
       root.setAttribute('data-theme', next);
-      try { localStorage.setItem('petto-theme', next); } catch (e) {}
+      (window as any).pettoPreferences.saveTheme(next);
     }
     btn?.addEventListener('click', toggleTheme);
+    document.getElementById('footThemeToggle')?.addEventListener('click', toggleTheme);
     document.getElementById('mobileThemeToggle')?.addEventListener('click', toggleTheme);
 
     (function () {
       var COOKIE_KEY = 'petto-cookie-consent';
       var banner = document.getElementById('cookieBanner');
       if (!banner) return;
-      var already = null;
-      try { already = localStorage.getItem(COOKIE_KEY); } catch (e) {}
-      if (!already) {
-        setTimeout(function () { banner.hidden = false; }, 600);
+      var COOKIE_NAME = 'petto_cookie_consent';
+      function valid(value) { return value === 'preferences' || value === 'declined' || value === 'necessary'; }
+      function readChoice() {
+        var stored = null;
+        try { stored = localStorage.getItem(COOKIE_KEY); } catch (e) {}
+        if (valid(stored)) return stored;
+        var match = null;
+        try { match = document.cookie.match(/(?:^|;\s*)petto_cookie_consent=(preferences|declined|necessary)(?:;|$)/); } catch (e) {}
+        return match ? match[1] : null;
       }
-      function choose(value) {
+      function saveChoice(value) {
         try { localStorage.setItem(COOKIE_KEY, value); } catch (e) {}
+        try { document.cookie = COOKIE_NAME + '=' + value + '; path=/; max-age=31536000; samesite=lax' + (location.protocol === 'https:' ? '; secure' : ''); } catch (e) {}
+      }
+      var already = readChoice();
+      if (already) saveChoice(already);
+      else setTimeout(function () { if (!readChoice()) banner.hidden = false; }, 600);
+      function choose(value) {
+        saveChoice(value);
+        if (value !== 'preferences') (window as any).pettoPreferences.clear();
+        else {
+          var theme = document.documentElement.getAttribute('data-theme');
+          if (theme === 'light' || theme === 'dark') (window as any).pettoPreferences.saveTheme(theme);
+        }
         banner.hidden = true;
       }
-      document.getElementById('cookieAccept')?.addEventListener('click', function () { choose('accepted'); });
+      document.getElementById('cookieAccept')?.addEventListener('click', function () { choose('preferences'); });
       document.getElementById('cookieDecline')?.addEventListener('click', function () { choose('declined'); });
+      document.getElementById('cookieNecessary')?.addEventListener('click', function () { choose('necessary'); });
+      document.getElementById('cookieSettings')?.addEventListener('click', function () { banner.hidden = false; document.getElementById('cookieAccept')?.focus(); });
+      window.addEventListener('storage', function (event) { if (event.key === COOKIE_KEY && valid(event.newValue)) banner.hidden = true; });
     })();
 
     (function () {
       if (!document.body.classList.contains('public-body')) return;
+      var nav = document.querySelector('header.nav');
+      if (nav) {
+        var syncNavScroll = function () { nav.classList.toggle('is-scrolled', window.scrollY > 24); };
+        syncNavScroll();
+        window.addEventListener('scroll', syncNavScroll, { passive: true });
+      }
+      var footLang = document.getElementById('footLang');
+      if (footLang) {
+        document.addEventListener('click', function (ev) {
+          if (footLang.hasAttribute('open') && !(ev.target instanceof Node && footLang.contains(ev.target))) footLang.removeAttribute('open');
+        });
+      }
 
       var targets = Array.prototype.slice.call(document.querySelectorAll('main > section, main > article'));
       targets.forEach(function (target, sectionIndex) {
@@ -1526,7 +1868,7 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       var target = event.target;
       var link = target instanceof Element ? target.closest('a[data-set-lang]') : null;
       if (!link) return;
-      try { document.cookie = 'petto_lang=' + link.getAttribute('data-set-lang') + '; path=/; max-age=31536000; samesite=lax'; } catch (e) {}
+      try { document.cookie = 'petto_lang=' + link.getAttribute('data-set-lang') + '; path=/; max-age=31536000; samesite=lax' + (location.protocol === 'https:' ? '; secure' : ''); } catch (e) {}
     });
 
     if ('IntersectionObserver' in window) {
@@ -1547,6 +1889,8 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
     if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin || !GOING.test(url.pathname)) return;
+    // Inside the dashboard, DashLoader already shows the sleek blurred curtain for both Profile <-> Server.
+    if (document.body.classList.contains('dashboard-motion')) return;
     link.classList.add('is-going');
     document.body.classList.add('nav-going');
   });
@@ -1573,6 +1917,8 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
           }
           var bar = document.querySelector('.dgl-menu-bar');
           if (bar && bar.offsetHeight && getComputedStyle(bar).position === 'sticky') off += bar.offsetHeight;
+          var dtb = document.querySelector('.dtb');
+          if (dtb && dtb.offsetHeight && getComputedStyle(dtb).position === 'sticky') off += dtb.offsetHeight;
           root.style.setProperty('--dash-sticky', Math.round(off) + 'px');
         }
         measure();
@@ -1602,7 +1948,58 @@ const hrefFor = (href: string) => (isExternal(href) || bypassLocale(href) ? href
       })();
     </script>
   )}
+  {active !== 'dash' && (
+    <button type="button" id="backToTop" class="back-to-top" aria-label={lang === 'es' ? 'Volver arriba' : lang === 'pt-BR' ? 'Voltar ao topo' : 'Back to top'} title={lang === 'es' ? 'Volver arriba' : lang === 'pt-BR' ? 'Voltar ao topo' : 'Back to top'}>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+    </button>
+  )}
+  <script is:inline>
+    (function () {
+      var btt = document.getElementById('backToTop');
+      if (btt) {
+        var syncBtt = function () { btt.classList.toggle('is-visible', window.scrollY > 420); };
+        syncBtt();
+        window.addEventListener('scroll', syncBtt, { passive: true });
+        btt.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      }
+      // Protect artwork and images from casual right-click save / drag-out while keeping form inputs normal.
+      document.addEventListener('contextmenu', function (e) {
+        if (!document.body.classList.contains('public-body')) return;
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (t.closest('img, picture, .closing-scene, .pr-stage-wrap, .home-hero-stage, .pr-vetox-hero-art, .sh-art, [data-protected-art]')) {
+          e.preventDefault();
+        }
+      });
+      document.addEventListener('dragstart', function (e) {
+        if (!document.body.classList.contains('public-body')) return;
+        var t = e.target;
+        if (t && t.closest && t.closest('img, picture, [data-protected-art]')) e.preventDefault();
+      });
+      // Warm shared public hero artwork in the browser cache while idle so navigating between Home and Premium paints instantly with zero black flash.
+      if (document.body.classList.contains('public-body')) {
+        var warmed = false;
+        var warmArtwork = function () {
+          if (warmed) return;
+          warmed = true;
+          ['/assets/home-hero-sky.webp', '/assets/premium-sky.webp', '/assets/premium-footer-sky.webp'].forEach(function (src) {
+            var img = new Image();
+            img.decoding = 'async';
+            img.src = src;
+          });
+        };
+        if ('requestIdleCallback' in window) window.requestIdleCallback(warmArtwork, { timeout: 1400 });
+        else setTimeout(warmArtwork, 500);
+        document.addEventListener('pointerenter', function (e) {
+          var a = e.target && e.target.closest ? e.target.closest('a[href*="/premium"]') : null;
+          if (a) warmArtwork();
+        }, true);
+      }
+    })();
+  </script>
   <TextFit />
   {active !== 'dash' && <PopOut />}
+  {active === 'dash' && <DashMediaGuard />}
 </body>
 </html>

@@ -117,8 +117,9 @@ const boot = ready ? JSON.stringify({
 <style is:global>
   .rk-lead { margin: -4px 0 16px; color: var(--text-muted); max-width: 70ch; }
   .rk { display: flex; flex-direction: column; gap: 16px; }
-  .rk-preview { position: sticky; top: 8px; z-index: 5; background: var(--card, #17141f); }
-  .rk-preview canvas { width: 100%; max-width: 760px; height: auto; aspect-ratio: 1024 / 320; border-radius: 14px; display: block; background: #120c1a; margin: 0 auto; }
+  .rk-preview { position: relative; background: var(--card, #17141f); }
+  .rk-preview.is-drawing::after { content: ''; position: absolute; inset: 0; border-radius: 16px; background: linear-gradient(110deg, color-mix(in srgb, var(--text) 4%, var(--card)) 28%, color-mix(in srgb, var(--text) 11%, var(--card)) 44%, color-mix(in srgb, var(--text) 4%, var(--card)) 62%); animation: rkImageSkeleton 1.25s ease-in-out infinite; pointer-events: none; }
+  .rk-preview canvas { width: 100%; max-width: 960px; height: auto; aspect-ratio: 1024 / 320; border-radius: 16px; display: block; background: #120c1a; margin: 0 auto; }
   @media (max-width: 760px) { .rk-preview { padding: 8px; } .rk-preview .bd-hint { display: none; } }
   .rk-tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--border-soft); }
   .rk-tabs .bd-tab { border-radius: 10px 10px 0 0; }
@@ -127,13 +128,20 @@ const boot = ready ? JSON.stringify({
   .rk-group { margin: 0 0 22px; }
   .rk-group h3 { margin: 0 0 4px; font-size: 15px; }
   .rk-group > p { margin: 0 0 10px; color: var(--text-muted); font-size: 13px; }
-  .rk-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
-  .rk-tile { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 14px; border: 1px solid transparent; background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .rk-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+  .rk-tile { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 16px; border: 1px solid transparent; background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
   .rk-tile:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
   .rk-tile.is-on { border-color: var(--green); background: var(--green-soft); }
   .rk-tile.is-locked .rk-thumb { filter: saturate(.6) brightness(.8); }
-  .rk-thumb { aspect-ratio: 1024 / 320; border-radius: 10px; background: #17141f center / cover; display: grid; place-items: center; color: var(--text-muted); font-size: 13px; }
-  .rk-tile b { font-size: 13.5px; padding: 0 4px; }
+  .rk-thumb { position: relative; overflow: hidden; aspect-ratio: 1024 / 320; border-radius: 10px; background: #17141f center / cover; display: grid; place-items: center; color: var(--text-muted); font-size: 13px; }
+  .rk-thumb.is-loading { background-image: none !important; background-color: color-mix(in srgb, var(--text) 5%, var(--card)); animation: rkImageSkeleton 1.25s ease-in-out infinite; }
+  .rk-thumb.is-loaded { animation: rkThumbReveal .3s ease-out both; }
+  .rk-thumb.is-loaded::after { content: ''; position: absolute; inset: 0; background: linear-gradient(125deg, color-mix(in srgb, var(--accent) 18%, transparent), transparent 65%); animation: rkThumbGlow .5s ease-out both; pointer-events: none; }
+  @keyframes rkImageSkeleton { 0%, 100% { opacity: .62; } 50% { opacity: 1; } }
+  @keyframes rkThumbReveal { from { opacity: .62; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes rkThumbGlow { from { opacity: .8; } to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .rk-preview.is-drawing::after, .rk-thumb.is-loading { animation: none; } .rk-thumb.is-loaded, .rk-thumb.is-loaded::after { animation: none; } }
+  .rk-tile b { font-size: 14.5px; padding: 0 4px; }
   .rk-tile small { padding: 0 4px 4px; color: var(--text-muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .rk-tile small.rk-credit { font-size: 11.5px; opacity: .8; }
   .rk-note { margin: 0 0 16px; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--blue, #7cb7ff) 12%, transparent); color: var(--text-muted); font-size: 13px; }
@@ -173,8 +181,10 @@ const boot = ready ? JSON.stringify({
   import { bindColorPickers, setColorPicker } from '../scripts/color-picker.js';
   import { toBasic, costOf, isHex, DEFAULTS, type RankCardSettings } from '../utils/userRankCard';
 
-  const root = document.getElementById('rk');
-  if (root?.dataset.boot) {
+  function initRankCard() {
+    const root = document.getElementById('rk');
+    if (!root?.dataset.boot || root.dataset.rankInitialized === '1') return;
+    root.dataset.rankInitialized = '1';
     interface Banner { id: string; name: string; price: number; version: string; credit: string | null; free: boolean; onSale: boolean; rarity: string }
     interface Design { id: string; family: string; name: string }
     const boot = JSON.parse(root.dataset.boot) as {
@@ -222,14 +232,18 @@ const boot = ready ? JSON.stringify({
       };
       card.layers = withDefaults(buildBasicLayers(card.basic ?? {}, 1024, 320, 'rank'));
       const mine = (drawId += 1);
+      const preview = canvas.closest('.rk-preview');
+      preview?.classList.add('is-drawing');
       void drawCard(canvas, card, {
         context: { ...sampleContext, userName: boot.me }, avatarUrl: boot.avatar, serverIconUrl: '', assetUrl: () => '',
         designUrl: (id) => (id === 'user-banner' && bg.banner ? bg.banner : `/dash/rank-design/${id}/full`),
-      }, () => mine === drawId);
+      }, () => mine === drawId, (waiting) => {
+        if (mine === drawId) preview?.classList.toggle('is-drawing', waiting);
+      });
     }
 
     // ---- the backgrounds ----
-    const tile = (value: string, thumb: string, name: string, meta: string, locked = false, credit = '') => `<button type="button" class="rk-tile${work.background === value ? ' is-on' : ''}${locked ? ' is-locked' : ''}" data-bg="${esc(value)}"><span class="rk-thumb" style="${thumb}"></span><b>${esc(name)}</b><small>${meta}</small>${credit ? `<small class="rk-credit">${esc(credit)}</small>` : ''}</button>`;
+    const tile = (value: string, thumb: string, name: string, meta: string, locked = false, credit = '') => `<button type="button" class="rk-tile${work.background === value ? ' is-on' : ''}${locked ? ' is-locked' : ''}" data-bg="${esc(value)}"><span class="rk-thumb is-loading" style="${thumb}"></span><b>${esc(name)}</b><small>${meta}</small>${credit ? `<small class="rk-credit">${esc(credit)}</small>` : ''}</button>`;
     const check = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.7 77.7l-128 128a8 8 0 0 1-11.4 0l-56-56a8 8 0 0 1 11.4-11.4L96 188.7l122.3-122.4a8 8 0 0 1 11.4 11.4z"/></svg>';
     const priceMeta = (banner: Banner) => (canUse(banner) ? (owned.has(banner.id) ? `${check} ${esc(ui.owned)}` : `${check} ${esc(ui.free)}`) : `<span class="bd-price"><i class="bd-coin"></i>${banner.price}</span>`);
     function renderBackgrounds() {
@@ -249,6 +263,25 @@ const boot = ready ? JSON.stringify({
           <p class="rk-note">${esc(host.dataset.credits ?? '')}</p>` : ''}
         ${paid.length ? `<div class="rk-group"><h3>${esc(host.dataset.paidTitle ?? '')}</h3><div class="rk-tiles">${paid.map((banner) => tile(`shop:${banner.id}`, `background-image:url('${bannerUrl(banner)}')`, banner.name, priceMeta(banner), !canUse(banner), banner.credit ?? '')).join('')}</div></div>` : ''}
         ${fams.map(({ family, list }) => `<div class="rk-group"><h3>${esc(family.name)}</h3><div class="rk-tiles">${list.map((design) => tile(`design:${design.id}`, `background-image:url(/dash/rank-design/${design.id}/thumb)`, design.name, work.background === `design:${design.id}` ? `${check} ${esc(ui.inUse)}` : esc(ui.free))).join('')}</div></div>`).join('')}`;
+      host.querySelectorAll<HTMLElement>('.rk-thumb.is-loading').forEach((thumb) => {
+        const match = thumb.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/);
+        if (!match?.[1]) { thumb.classList.remove('is-loading'); return; }
+        const image = new Image();
+        let settled = false;
+        const reveal = () => {
+          if (settled) return;
+          settled = true;
+          thumb.classList.remove('is-loading');
+          thumb.classList.add(image.naturalWidth > 0 ? 'is-loaded' : 'is-image-error');
+        };
+        image.onload = () => {
+          const decoded = typeof image.decode === 'function' ? image.decode().catch(() => {}) : Promise.resolve();
+          void decoded.then(reveal);
+        };
+        image.onerror = reveal;
+        image.src = new URL(match[1], location.href).href;
+        if (image.complete) reveal();
+      });
     }
     $('rk-bg').addEventListener('click', (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-bg]');
@@ -385,4 +418,6 @@ const boot = ready ? JSON.stringify({
 
     renderBackgrounds(); renderBar(); refresh();
   }
+  (window as any).PettoRankCardInit = initRankCard;
+  initRankCard();
 </script>

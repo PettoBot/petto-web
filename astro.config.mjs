@@ -11,6 +11,9 @@ import path from 'node:path';
 // of duplicating secrets into this project. In dev this makes them available on
 // process.env for the dashboard's SSR routes too; in production those same variables need
 // to be set as Cloudflare Pages environment variables (Workers don't read .env files).
+// Loads local .env first, falling back to sibling bot .env files in dev.
+loadEnv();
+loadEnv({ path: path.resolve('../petto-bot-beta/.env') });
 loadEnv({ path: path.resolve('../petto bot 1/.env') });
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -22,6 +25,9 @@ let buildCommit = '';
 try { buildCommit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { /* no git folder in this build */ }
 
 const discloudTarget = process.env.ASTRO_TARGET === 'discloud';
+// Local and Worker builds use the existing PostgREST/bot APIs for all reads.
+// Only the standalone Discloud Node process may install the optional direct-DB adapter.
+const directDatabaseTarget = discloudTarget;
 
 // The routes that also exist in Spanish (and so in every language), for the hreflang links of Base.astro: '/', '/commands', '/form/[id]'...
 // Read here from the folder instead of with import.meta.glob in Base.astro: a glob there links every Spanish page (and the scripts of
@@ -33,6 +39,7 @@ const esRoutes = readdirSync(new URL('./src/pages/es', import.meta.url), { recur
 
 export default defineConfig({
   site: 'https://petto.sbs',
+  devToolbar: { enabled: false },
   integrations: [
     // Keep only the icons used by the UI in the Worker bundle. Without this allowlist
     // astro-icon embeds both complete Iconify collections in every SSR build.
@@ -62,15 +69,15 @@ export default defineConfig({
           'map-trifold-fill', 'medal-fill', 'megaphone-fill', 'moon-stars-fill', 'newspaper-fill', 'notebook-fill',
           'mask-happy-fill', 'list-bullets-fill', 'minus-circle-fill', 'ticket-fill', 'users-fill', 'scroll-fill', 'archive-fill', 'paint-brush-fill', 'paper-plane-tilt-fill', 'pencil-fill', 'pencil-simple-fill', 'play-fill', 'plus',
           'plus-bold', 'plus-circle-fill', 'prohibit-fill', 'pulse-fill', 'push-pin-fill', 'question-fill',
-          'ranking-fill', 'robot', 'robot-fill', 'rocket-launch-fill', 'arrows-left-right-fill', 'scales-fill', 'seal-check-fill',
+          'ranking-fill', 'keyboard-fill', 'robot', 'robot-fill', 'rocket-launch-fill', 'arrows-left-right-fill', 'scales-fill', 'seal-check-fill',
           'share-network-fill', 'shield-check-fill', 'shield-fill', 'shield-warning-fill', 'sign-out-fill',
           'siren-fill', 'sliders-horizontal-fill', 'smiley-fill', 'sparkle-fill', 'speaker-high-fill',
           'speaker-slash-fill', 'spinner-gap', 'squares-four-fill', 'star-fill', 'stop-circle-fill', 'sun-fill',
           'stack-fill', 'tag-fill', 'terminal-window-fill', 'ticket', 'timer-fill', 'trash-fill', 'trophy-fill', 'flask-fill',
           'upload-simple-bold', 'user-fill', 'user-gear-fill', 'lock-key-fill', 'user-minus-fill', 'user-plus-fill', 'users-three-fill',
-          'warning-fill', 'webhooks-logo-fill', 'wrench-fill', 'x', 'x-bold', 'x-circle-fill', 'x-fill',, 'plugs-connected-fill', 'music-notes-fill', 'game-controller-fill', 'cat-fill', 'paw-print-fill', 'camera-fill',
+          'warning-fill', 'webhooks-logo-fill', 'wrench-fill', 'x', 'x-bold', 'x-circle-fill', 'x-fill', 'plugs-connected-fill', 'music-notes-fill', 'game-controller-fill', 'cat-fill', 'paw-print-fill', 'camera-fill',
           'lock-simple-open-fill', 'sliders-fill',
-          'hourglass-fill', 'text-aa-fill', 'identification-card-fill', 'coins-fill', 'image-square-fill', 'target-fill', 'snowflake-fill',
+          'hourglass-fill', 'text-aa-fill', 'identification-card-fill', 'coins-fill', 'image-square-fill', 'target-fill', 'snowflake-fill', 'storefront-fill', 'arrow-u-up-left-fill', 'brain-fill',
         ],
         'simple-icons': [
           'deezer', 'applemusic', 'mastodon', 'tumblr', 'letterboxd', 'epicgames', 'anthropic', 'astro', 'claude', 'cloudflare', 'discord', 'facebook', 'github',
@@ -104,9 +111,9 @@ export default defineConfig({
   // El JavaScript del navegador siempre puede inspeccionarse; esto endurece el build,
   // no lo convierte en código secreto: lo mantiene minificado y sin source maps.
   vite: {
-    // Only the Node (Discloud) build may bundle the direct database reader; the Worker build drops it.
+    // Local and Worker builds use the bot's REST APIs; only the standalone Discloud build may bundle the optional DB reader.
     define: {
-      __DIRECT_DB__: JSON.stringify(discloudTarget),
+      __DIRECT_DB__: JSON.stringify(directDatabaseTarget),
       // The Node build (Discloud) may use Node-only modules: Redis and the shared cache's single flight.
       __NODE_TARGET__: JSON.stringify(discloudTarget),
       __APP_VERSION__: JSON.stringify(appVersion),

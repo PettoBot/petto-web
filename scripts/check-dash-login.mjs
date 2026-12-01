@@ -3,6 +3,7 @@
 // Run: node scripts/check-dash-login.mjs
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DISCORD_ERRORS, LOGIN_ERRORS, LOGIN_HREF, homeHref, isDiscordNotice, loginNotice, landingPath } from '../src/utils/dashLogin.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -33,7 +34,7 @@ const walk = (dir) => readdirSync(dir).flatMap((name) => {
   return statSync(path).isDirectory() ? walk(path) : [path];
 });
 const sent = new Set();
-for (const file of walk(new URL('src/', root).pathname).filter((f) => /\.(astro|ts|mjs)$/.test(f) && !f.includes('/i18n/'))) {
+for (const file of walk(fileURLToPath(new URL('src/', root))).filter((f) => /\.(astro|ts|mjs)$/.test(f) && !f.includes('/i18n/'))) {
   for (const match of readFileSync(file, 'utf8').matchAll(/['"`]\/dash\?error=(\w+)/g)) sent.add(match[1]);
 }
 check('some errors are sent to /dash', sent.size >= 5, `found ${[...sent]}`);
@@ -96,7 +97,7 @@ check('the page is noindex', /<Base[^>]*\snoindex[\s>]/.test(component));
 check('the page keeps the top bar and the footer', /<Base[^>]*\sactive="dash"/.test(component) && /<Base[^>]*\sshowFooter/.test(component));
 check('nothing of the old page is left', !/SpecularButton|dash-mock|highlight|step-card|dash-hero/.test(component));
 check('the focus does not scroll the page', /focus\(\{ preventScroll: true \}\)/.test(component));
-check('the Petto picture exists', /\/assets\/mascot-icon\.webp/.test(component) && existsSync(new URL('public/assets/mascot-icon.webp', root)));
+check('the Petto picture exists', /\/assets\/(?:mascot-icon\.webp|favicon-3d\.png)/.test(component) && existsSync(new URL('public/assets/favicon-3d.png', root)));
 check('the old component is gone', !existsSync(new URL('src/components/Dash.astro', root)));
 
 // The page: a visitor with a session goes on to the servers, anyone else gets the card.

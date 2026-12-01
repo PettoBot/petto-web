@@ -525,11 +525,12 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
       <UsageTiles overview={overview} premium={premium} premiumUrl={premiumUrl} />
       <div className="ebr-layout">
         <aside className="ebr-list">
-          <div className="crd-list-head">
+          <div className="crd-picker">
+            <div className="crd-list-head">
             <h2>{t('Your cards')}</h2>
             <span className="ebr-limit-note">{overview.usage.cards}/{overview.limits.cards} {t('cards')}</span>
-          </div>
-          {overview.cards.length > 0 && (
+            </div>
+            {overview.cards.length > 0 && (
             <div className="crd-items">
               {overview.cards.map((c) => (
                 <button key={c.name} type="button" className={`ebr-list-item${c.name === selected ? ' active' : ''}`} title={c.name} aria-current={c.name === selected ? 'true' : undefined} onClick={() => pick(c.name)}>
@@ -540,7 +541,8 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                 </button>
               ))}
             </div>
-          )}
+            )}
+          </div>
           <form className="ebr-create" onSubmit={handleCreate}>
             <h3>{t('New card')}</h3>
             <div className="crd-kinds" role="group" aria-label={t('Kind of card')}>
@@ -566,28 +568,32 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
         ) : (
           <div className="ebr-editor ebr-fade" key={selected}>
             <div className="ebr-preview-col">
-              <div className="ebr-preview-label">{t('Preview')}{previewBusy ? ' ...' : ''}</div>
-              <div className="crd-stage" ref={stageRef} style={{ aspectRatio: `${draft.width} / ${draft.height}`, ['--crd-ar' as string]: draft.width / draft.height }}>
-                {live ? <canvas ref={setCanvasEl} className={`crd-canvas${painted ? ' is-ready' : ''}`} width={draft.width} height={draft.height} /> : previewUrl ? <img src={previewUrl} alt="" draggable={false} /> : previewFailed ? null : <div className="crd-stage-empty">{t('Loading...')}</div>}
-                {live && !painted && <div className="crd-stage-shimmer" aria-hidden="true" />}
-                {live && loadingPicture && <div className="crd-stage-loading" role="status"><span className="crd-wheel" aria-hidden="true" />{t('Loading image...')}</div>}
-                {!live && previewFailed && (
-                  <div className="crd-stage-empty crd-stage-failed">
-                    <span>{t('The preview could not be drawn.')}</span>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void requestPreview(draft)}>{t('Try again')}</button>
-                  </div>
-                )}
-                {live && draft.mode === 'advanced' && draft.layers.map((l) => {
-                  const box = layerBox(l);
-                  return (
-                    <div key={l.id} className={`crd-handle${l.id === activeLayer ? ' active' : ''}`}
-                      style={{ left: `${(box.x / draft.width) * 100}%`, top: `${(box.y / draft.height) * 100}%`, width: `${(box.w / draft.width) * 100}%`, height: `${(box.h / draft.height) * 100}%` }}
-                      onPointerDown={(e) => startDrag(e, l)} title={l.id} />
-                  );
-                })}
+              <div className="crd-preview-box">
+                <div className="crd-preview-head">
+                  <div className="ebr-preview-label">{t('Preview')}{previewBusy ? ' ...' : ''}</div>
+                  <label className="ebr-check"><input type="checkbox" checked={exact} onChange={(e) => setExact(e.target.checked)} />{t('Exact preview, drawn by Petto')}</label>
+                </div>
+                <div className="crd-stage" ref={stageRef} style={{ aspectRatio: `${draft.width} / ${draft.height}`, ['--crd-ar' as string]: draft.width / draft.height }}>
+                  {live ? <canvas ref={setCanvasEl} className={`crd-canvas${painted ? ' is-ready' : ''}`} width={draft.width} height={draft.height} /> : previewUrl ? <img src={previewUrl} alt="" draggable={false} /> : previewFailed ? null : <div className="crd-stage-empty">{t('Loading...')}</div>}
+                  {live && !painted && <div className="crd-stage-shimmer" aria-hidden="true" />}
+                  {live && loadingPicture && <div className="crd-stage-loading" role="status"><span className="crd-wheel" aria-hidden="true" />{t('Loading image...')}</div>}
+                  {!live && previewFailed && (
+                    <div className="crd-stage-empty crd-stage-failed">
+                      <span>{t('The preview could not be drawn.')}</span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void requestPreview(draft)}>{t('Try again')}</button>
+                    </div>
+                  )}
+                  {live && draft.mode === 'advanced' && draft.layers.map((l) => {
+                    const box = layerBox(l);
+                    return (
+                      <div key={l.id} className={`crd-handle${l.id === activeLayer ? ' active' : ''}`}
+                        style={{ left: `${(box.x / draft.width) * 100}%`, top: `${(box.y / draft.height) * 100}%`, width: `${(box.w / draft.width) * 100}%`, height: `${(box.h / draft.height) * 100}%` }}
+                        onPointerDown={(e) => startDrag(e, l)} title={l.id} />
+                    );
+                  })}
+                </div>
+                <p className="ebr-preview-note">{t('The preview is drawn by Petto with your name and avatar. Variables fill in when the message is sent.')}</p>
               </div>
-              <label className="ebr-check"><input type="checkbox" checked={exact} onChange={(e) => setExact(e.target.checked)} />{t('Exact preview, drawn by Petto')}</label>
-              <p className="ebr-preview-note">{t('The preview is drawn by Petto with your name and avatar. Variables fill in when the message is sent.')}</p>
               <div className="crd-assets">
                 <div className="ebr-preview-label">{t('Uploaded pictures')} <span className="ebr-count">{overview.usage.assets}/{overview.limits.assets} · {storageMb}/{storageMax} MB</span></div>
                 {assets.length === 0 && <p className="ebr-empty-note">{t('No pictures uploaded yet. Use Upload next to any picture field.')}</p>}
@@ -604,9 +610,16 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
             </div>
 
             <div className="ebr-form-col">
-              <div className="crd-mode">
-                <button type="button" className={`ebr-tab${draft.mode === 'basic' ? ' active' : ''}`} onClick={() => { if (draft.mode === 'advanced') stash.current = draft.layers; edit({ mode: 'basic' }); }}>{t('Basic')}</button>
-                <button type="button" className={`ebr-tab${draft.mode === 'advanced' ? ' active' : ''}`} onClick={() => { if (draft.mode !== 'advanced') void startAdvanced(); }}>{t('Advanced')} {!premium && <span className="crd-badge">Premium</span>}</button>
+              <div className="crd-bar">
+                <div className="crd-bar-title">
+                  <Ico d={isRank ? TROPHY_ICON : IMAGE_ICON} />
+                  <strong>{selected}</strong>
+                  <span className="crd-item-tag">{isRank ? t('Rank') : t('Welcome style')}</span>
+                </div>
+                <div className="crd-mode">
+                  <button type="button" className={`ebr-tab${draft.mode === 'basic' ? ' active' : ''}`} onClick={() => { if (draft.mode === 'advanced') stash.current = draft.layers; edit({ mode: 'basic' }); }}>{t('Basic')}</button>
+                  <button type="button" className={`ebr-tab${draft.mode === 'advanced' ? ' active' : ''}`} onClick={() => { if (draft.mode !== 'advanced') void startAdvanced(); }}>{t('Advanced')} {!premium && <span className="crd-badge">Premium</span>}</button>
+                </div>
               </div>
               {lockedNote && !premium && (
                 <div className="ebr-premium-limit">
@@ -671,20 +684,28 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                     <div className="ebr-field-head"><label>{t('Variables')}</label></div>
                     <VariableChips list={variableList} />
                   </div>
-                  <label className="ebr-check"><input type="checkbox" checked={basic.showTitle} onChange={(e) => editBasic({ showTitle: e.target.checked })} />{t('Title')}</label>
-                  <input type="text" data-ac="vars" maxLength={60} value={basic.title} onChange={(e) => editBasic({ title: e.target.value })} />
-                  <VariableHint text={basic.title} />
-                  <label className="ebr-check"><input type="checkbox" checked={basic.showName} onChange={(e) => editBasic({ showName: e.target.checked })} />{t('Name')}</label>
-                  <input type="text" data-ac="vars" maxLength={80} value={basic.name} onChange={(e) => editBasic({ name: e.target.value })} />
-                  <VariableHint text={basic.name} />
-                  <label className="ebr-check"><input type="checkbox" checked={basic.showSubtitle} onChange={(e) => editBasic({ showSubtitle: e.target.checked })} />{t('Subtitle')}</label>
-                  <input type="text" data-ac="vars" maxLength={120} value={basic.subtitle} onChange={(e) => editBasic({ subtitle: e.target.value })} />
-                  <VariableHint text={basic.subtitle} />
-                  {isRank && (<>
-                    <label className="ebr-check"><input type="checkbox" checked={basic.showExtra !== false} onChange={(e) => editBasic({ showExtra: e.target.checked })} />{t('Rank text')}</label>
-                    <input type="text" data-ac="vars" maxLength={40} value={basic.extra ?? ''} onChange={(e) => editBasic({ extra: e.target.value })} />
-                    <VariableHint text={basic.extra ?? ''} />
-                  </>)}
+                  <div className="crd-content-grid">
+                    <div className="crd-content-field">
+                      <label className="ebr-check"><input type="checkbox" checked={basic.showTitle} onChange={(e) => editBasic({ showTitle: e.target.checked })} />{t('Title')}</label>
+                      <input type="text" data-ac="vars" maxLength={60} value={basic.title} onChange={(e) => editBasic({ title: e.target.value })} />
+                      <VariableHint text={basic.title} />
+                    </div>
+                    <div className="crd-content-field">
+                      <label className="ebr-check"><input type="checkbox" checked={basic.showName} onChange={(e) => editBasic({ showName: e.target.checked })} />{t('Name')}</label>
+                      <input type="text" data-ac="vars" maxLength={80} value={basic.name} onChange={(e) => editBasic({ name: e.target.value })} />
+                      <VariableHint text={basic.name} />
+                    </div>
+                    <div className="crd-content-field">
+                      <label className="ebr-check"><input type="checkbox" checked={basic.showSubtitle} onChange={(e) => editBasic({ showSubtitle: e.target.checked })} />{t('Subtitle')}</label>
+                      <input type="text" data-ac="vars" maxLength={120} value={basic.subtitle} onChange={(e) => editBasic({ subtitle: e.target.value })} />
+                      <VariableHint text={basic.subtitle} />
+                    </div>
+                    {isRank && <div className="crd-content-field">
+                      <label className="ebr-check"><input type="checkbox" checked={basic.showExtra !== false} onChange={(e) => editBasic({ showExtra: e.target.checked })} />{t('Rank text')}</label>
+                      <input type="text" data-ac="vars" maxLength={40} value={basic.extra ?? ''} onChange={(e) => editBasic({ extra: e.target.value })} />
+                      <VariableHint text={basic.extra ?? ''} />
+                    </div>}
+                  </div>
                   {basic.showAvatar !== false && (
                     <div className="crd-group">
                       <label className="ebr-check"><input type="checkbox" checked={basic.showDecoration !== false} onChange={(e) => editBasic({ showDecoration: e.target.checked })} />{t('Avatar decoration')}</label>
@@ -861,7 +882,6 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
               )}
 
               <div className="ebr-actions">
-                <button type="button" className="btn btn-accent btn-sm" onClick={(ev) => { ev.currentTarget.style.minWidth = `${ev.currentTarget.offsetWidth}px`; handleSave(); }} disabled={saving || !dirty}>{saving ? t('Saving...') : t('Save changes')}</button>
                 <button type="button" className="btn btn-ghost btn-sm ebr-delete-btn" onClick={handleDelete}>{t('Delete this card')}</button>
               </div>
               <p className="ebr-tools-note">{t('To use this card, open an embed template and pick it under Image card. Welcome, tickets, giveaways and the other messages use their template.')}</p>

@@ -67,7 +67,7 @@ for (const file of ['src/pages/dash/manage/index.astro', 'src/pages/dash/me.astr
 check('support address is the one of the site', SUPPORT_URL === 'https://petto.sbs/support' && /^\/support\s+https:\/\/discord\.gg\/\S+\s+301/m.test(read('public/_redirects')));
 
 // The texts exist in the three languages, with the words of each one.
-const ui = read('src/i18n/ui.ts');
+const ui = read('src/i18n/ui.ts').replace(/\r\n/g, '\n');
 const navBlocks = [...ui.matchAll(/^ {2}(en|es|'pt-BR'): \{\n {4}nav: \{\n([\s\S]*?)\n {6}menu: \{/gm)];
 same('three nav blocks', navBlocks.map((m) => m[1].replace(/'/g, '').length > 0), [true, true, true]);
 const words = {

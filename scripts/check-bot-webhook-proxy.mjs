@@ -3,8 +3,9 @@ import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const out = await build({ entryPoints: [`${root}src/utils/botWebhookProxy.ts`], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' });
 const { forwardToBot } = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 

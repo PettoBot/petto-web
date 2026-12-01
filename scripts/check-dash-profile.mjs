@@ -2,7 +2,7 @@
 // DashServerSheet.astro, DashMeLayout.astro, DashMe.astro, pages/dash/me.astro).
 // Run: node scripts/check-dash-profile.mjs
 import { readFileSync } from 'node:fs';
-import { loginInfo } from '../src/utils/dashLogin.mjs';
+import { loginInfo, safeLoginReturnTo } from '../src/utils/dashLogin.mjs';
 import {
   accentHex, accountAge, cleanAccentColor, cleanBannerHash, guildBannerUrl, guildHeaderArt, profileFromUser, profileOverview, snowflakeDate, userBannerUrls, userHeaderArt,
 } from '../src/utils/dashProfile.mjs';
@@ -98,8 +98,8 @@ same('no servers', splitServers([], bot, { canManage, iconOf }).mine, []);
 const many = Array.from({ length: SWITCHER_LIMIT + 30 }, (_, i) => guild(String(200000000000000000 + i), `S${String(i).padStart(3, '0')}`, String(MANAGE)));
 const capped = splitServers(many, new Set(), { canManage, iconOf });
 same('invite list is capped, the total is not', [capped.invite.length, capped.total.invite], [SWITCHER_LIMIT, SWITCHER_LIMIT + 30]);
-// The invite is the one the server picker uses.
-same('invite address', botInviteUrl('1489326875498119168', '100000000000000006'), 'https://discord.com/api/oauth2/authorize?client_id=1489326875498119168&permissions=8&scope=bot%20applications.commands&guild_id=100000000000000006&disable_guild_select=true');
+// The invite is the install link of the application, like petto.sbs/invite: no Administrator permission asked, the server already chosen.
+same('invite address', botInviteUrl('1489326875498119168', '100000000000000006'), 'https://discord.com/oauth2/authorize?client_id=1489326875498119168&guild_id=100000000000000006&disable_guild_select=true');
 
 // --- the profile overview: only what exists ---
 const full = profileOverview({
@@ -162,7 +162,7 @@ check('the profile page needs a login and keeps the place', /petto_after_login/.
 check('the profile page adds no Discord call of its own', !/discord\.com/.test(mePage) && !/discord\.com/.test(read('src/utils/dashSwitcherData.ts')));
 check('the account header uses the decoration and the animated banner only without reduced motion', /prefers-reduced-motion: reduce/.test(head));
 check('the profile and its prefixed addresses are routed by the existing middleware', /\(es\|pt-br\)\(\\\/dash/.test(read('src/middleware.ts')));
-check('the callback accepts /dash/me as a place to come back to', /dash\(\?:\\\/\|\$\)/.test(read('src/pages/dash/callback.ts')));
+check('the callback accepts /dash/me as a place to come back to', /safeLoginReturnTo\(afterLogin\)/.test(read('src/pages/dash/callback.ts')) && safeLoginReturnTo('/dash/me') === '/dash/me');
 // The account pages share one layout (menu, header, drawer) and the plain login lands on the profile.
 const account = { 'src/components/DashManage.astro': 'servers', 'src/components/DashHistory.astro': 'history', 'src/components/DashPremium.astro': 'premium', 'src/components/DashMe.astro': 'overview' };
 for (const [file, id] of Object.entries(account)) {
@@ -195,8 +195,10 @@ for (const file of ['src/pages/dash/admin.astro', 'src/pages/dash/admin/servers.
   const page = read(file);
   check(`${file} checks the person before any POST is read`, page.indexOf('error=forbidden') > -1 && page.indexOf('error=forbidden') < page.indexOf("Astro.request.method"));
 }
-check('the login lands on the profile', /afterLogin : LANDING_PATH/.test(read('src/pages/dash/callback.ts')) && /LANDING_PATH = '\/dash\/me'/.test(read('src/utils/dashLogin.mjs')));
+check('the login lands on the profile', /if \(returnTo === LANDING_PATH\)/.test(read('src/pages/dash/callback.ts')) && safeLoginReturnTo(undefined) === '/dash/me' && /LANDING_PATH = '\/dash\/me'/.test(read('src/utils/dashLogin.mjs')));
 check('the skeleton of the kit goes inside the account panel', /getElementById\('dme-content'\)/.test(read('src/components/DashPanelKit.astro')));
+const dashLoader = read('src/components/DashLoader.astro');
+check('opening the profile skips the full-screen loading curtain', dashLoader.includes("if (/^\\/dash\\/me\\/?$/.test(target)) return;") && !dashLoader.includes("show('profile')"));
 
 
 // --- the owner's part of the sheet: a page of the bot's servers, filtered, never drawn or fetched for anyone else ---

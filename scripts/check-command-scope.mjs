@@ -42,6 +42,8 @@ assert.equal(existing.nsfw, true, 'the options given are not changed');
 const page = readFileSync(path.join(root, 'src/pages/dash/guild/[id]/automation.astro'), 'utf8');
 assert.match(page, /action === 'command_scope'/, 'the page saves the scope of a command');
 assert.match(page, /scopeFromForm\(form\)/, 'and a new command carries it');
+// The page loads the channels and the roles of the server for this section (without them the lists of the fields say "No matches").
+for (const list of ['WITH_CHANNELS', 'WITH_ROLES']) assert.match(page, new RegExp(`const ${list} = \\[[^\\]]*'custom-commands'`), `${list} has the custom commands section`);
 const dash = readFileSync(path.join(root, 'src/components/DashAutomation.astro'), 'utf8');
 assert.match(dash, /<CommandScopeFields[^>]*idPrefix="ax1-new-scope"/, 'the form of a new command has the fields');
 assert.match(dash, /name="action" value="command_scope"/, 'and each command of the list too');
@@ -53,4 +55,8 @@ for (const file of ['dash-es.ts', 'dash-pt.ts']) {
   const text = readFileSync(path.join(root, 'src/i18n', file), 'utf8');
   for (const word of words) assert.ok(text.includes(`  ${JSON.stringify(word)}:`), `${file} has "${word}"`);
 }
+// A dashboard fold uses its shared staggered entrance: the base stylesheet animation is disabled inside the dashboard so it does not restart on top of .unfolding.
+const layout = readFileSync(path.join(root, 'src/components/DashGuildLayout.astro'), 'utf8');
+assert.match(layout, /\.dgl-content details:not\(\[data-no-anim\]\) > \*:not\(summary\) \{ animation: none; \}/, 'the content of a fold of the dashboard does not run the base fade as well');
+assert.ok(layout.indexOf('.dgl-content details:not([data-no-anim]) > *:not(summary) { animation: none; }') < layout.indexOf('.dgl-content details.unfolding > :not(summary) > *'), 'the base animation is turned off before the shared unfold animation');
 console.log('Checked where a custom command works: the form, the saved options, the page, the fields and the words in three languages.');

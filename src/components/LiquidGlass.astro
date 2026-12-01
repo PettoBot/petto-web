@@ -22,10 +22,13 @@
     :root:not([data-theme='dark']) .lg-glass, html:not([data-theme='dark']) body.public-body header.nav { background: rgba(255, 255, 255, 0.34); }
   }
 
+  /* The place of the light can be animated, so it glides after the pointer instead of jumping. */
+  @property --lg-x { syntax: '<length-percentage>'; inherits: true; initial-value: 30%; }
   /* The light on the glass: a bright edge on top, a faint one at the sides, and a point of light that moves with the page and the finger. */
   .lg-glass::before, body.public-body header.nav::before {
     content: ''; position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
     background: radial-gradient(150px 64px at var(--lg-x, 30%) 0%, rgba(255, 255, 255, 0.22), transparent 70%);
+    transition: --lg-x 0.14s ease-out;
     box-shadow:
       inset 0 1.5px 0 0 rgba(255, 255, 255, 0.6),
       inset 0 -1px 0 0 rgba(255, 255, 255, 0.1),
@@ -38,14 +41,21 @@
      (the filter of that element is made by the script from the map of its own rim). */
   .lg-glass::after, body.public-body header.nav::after {
     content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; overflow: hidden;
-    -webkit-backdrop-filter: blur(9px) saturate(1.8) brightness(1.06); backdrop-filter: blur(9px) saturate(1.8) brightness(1.06);
+    -webkit-backdrop-filter: blur(9px) saturate(1.12) brightness(1.02); backdrop-filter: blur(9px) saturate(1.12) brightness(1.02);
   }
   /* The glass layer shows when the page has drawn the map and the entry animation of the bar is over. Until then it is only the tint, and then
      the glass fades in, instead of snapping from a plain bar to the liquid one. */
-  .lg-glass::after, body.public-body header.nav::after { opacity: 1; transition: opacity 0.5s ease; }
+  .lg-glass::after, body.public-body header.nav::after { opacity: 1; transition: opacity 0.35s ease; }
   html:not([data-lg-ready]) .lg-glass::after, html:not([data-lg-ready]) body.public-body header.nav::after { opacity: 0; }
   html[data-lens] .lg-glass[style*='--lg-filter']::after, html[data-lens] body.public-body header.nav[style*='--lg-filter']::after {
-    -webkit-backdrop-filter: blur(4px) var(--lg-filter) saturate(1.5) brightness(1.08); backdrop-filter: blur(4px) var(--lg-filter) saturate(1.5) brightness(1.08);
+    -webkit-backdrop-filter: blur(4px) var(--lg-filter) saturate(1.1) brightness(1.03); backdrop-filter: blur(4px) var(--lg-filter) saturate(1.1) brightness(1.03);
+  }
+  /* A lighter frosted surface keeps the bars clear while using the same blur as the open navigation menu. */
+  html:not([data-lens]) .lg-glass, html:not([data-lens]) body.public-body header.nav {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--text) 7%, transparent) 0%, color-mix(in srgb, var(--bg) 62%, transparent) 100%);
+  }
+  html:not([data-lens]) .lg-glass::after, html:not([data-lens]) body.public-body header.nav::after {
+    -webkit-backdrop-filter: blur(22px) saturate(1.12); backdrop-filter: blur(22px) saturate(1.12);
   }
   /* The old blur of the top bar would hide the page from the glass layer (it makes the bar the root of its own backdrop). */
   body.public-body header.nav { -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -78,8 +88,8 @@
     var root = document.documentElement;
     var SVG = 'http://www.w3.org/2000/svg';
     var ua = navigator.userAgent;
-    // The bend is a backdrop-filter with an SVG filter, which only Chromium engines draw.
-    if (/Chrome\//.test(ua) && !/Firefox\//.test(ua)) root.setAttribute('data-lens', '');
+    // The distortion redraws the moving page on every scroll frame. Keep it opt-in for diagnostics.
+    if (/[?&]glass=full\b/.test(location.search) && /Chrome\//.test(ua) && !/Firefox\//.test(ua)) root.setAttribute('data-lens', '');
     // A phone that is slow, or that already showed it cannot keep up (below), gets the frosted glass without the bend.
     var STORE = 'petto-glass-lite';
     var remembered = false;
@@ -260,18 +270,23 @@
     }
 
     // The point of light follows the mouse. It does not move with the scroll or the finger: changing it makes the glass draw again, and a bar that
-    // draws again while the page moves under it flickers.
+    // draws again while the page moves under it flickers. Its place is measured on each piece of glass (in pixels from its left edge), not as a share of
+    // the window: the bar is narrower than the window on a wide screen, so a share of the window put the light far from the pointer.
     if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) && window.matchMedia && window.matchMedia('(hover: hover)').matches) {
-      var frame = 0, lastX = -10;
+      var frame = 0, lastX = -100;
       window.addEventListener('pointermove', function (event) {
         if (event.pointerType !== 'mouse' || frame) return;
+        var clientX = event.clientX;
         frame = requestAnimationFrame(function () {
           frame = 0;
-          var x = Math.max(0, Math.min(100, (event.clientX / window.innerWidth) * 100));
-          if (Math.abs(x - lastX) < 4) return;
-          lastX = x;
-          var value = x.toFixed(0) + '%';
-          for (var i = 0; i < glass.length; i += 1) glass[i].style.setProperty('--lg-x', value);
+          if (Math.abs(clientX - lastX) < 3) return;
+          lastX = clientX;
+          for (var i = 0; i < glass.length; i += 1) {
+            var box = glass[i].getBoundingClientRect();
+            // A little past the edges are allowed, so the light still lights the rim when the pointer is just outside the bar.
+            var x = Math.max(-40, Math.min(box.width + 40, clientX - box.left));
+            glass[i].style.setProperty('--lg-x', x.toFixed(0) + 'px');
+          }
         });
       }, { passive: true });
     }

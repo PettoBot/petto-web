@@ -1,0 +1,114 @@
+---
+import { inlineMarkdown, markdown, type MarkdownContext } from '../utils/discordMarkdown';
+import { getDashLang, makeT } from '../i18n/dash';
+
+interface Props { template: unknown; }
+const { template } = Astro.props;
+const dt = makeT(getDashLang(Astro));
+const data = (template as any)?.data ?? template ?? {};
+const context: MarkdownContext = {
+  locale: 'en',
+  emojiUrl: (id, animated) => `https://cdn.discordapp.com/emojis/${id}.${animated ? 'gif' : 'png'}?size=64`,
+};
+const block = (value?: string | null) => markdown(value ?? '', context);
+const inline = (value?: string | null) => inlineMarkdown(value ?? '', context);
+const imageUrl = (value?: string | null) => typeof value === 'string' && /^https:\/\//i.test(value) ? value : '';
+const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const image = (value?: string | null, cls = '') => imageUrl(value) ? `<img class="tk-template-image ${cls}" src="${attr(imageUrl(value))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+const colorOf = (value: unknown) => {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffff) return `#${value.toString(16).padStart(6, '0')}`;
+  if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) return value;
+  return '#5865f2';
+};
+const renderV2Part = (part: any): string => {
+  if (!part || typeof part !== 'object') return '';
+  if (part.type === 17) return `<div class="tk-template-subcard" style="border-left-color:${colorOf(part.accent_color)}">${(part.components ?? []).map(renderV2Part).join('')}</div>`;
+  if (part.type === 10) return `<div class="tk-template-text">${block(part.content)}</div>`;
+  if (part.type === 9) {
+    const text = (part.components ?? []).map((inner: any) => `<div class="tk-template-text">${block(inner?.content)}</div>`).join('');
+    const accessory = part.accessory?.type === 11 ? image(part.accessory.media?.url, 'tk-template-thumb') : part.accessory?.type === 2 ? `<span class="tk-template-button">${inline(part.accessory.label)}</span>` : '';
+    return `<div class="tk-template-section"><div>${text}</div>${accessory}</div>`;
+  }
+  if (part.type === 11) return image(part.media?.url);
+  if (part.type === 12) return `<div class="tk-template-gallery">${(part.items ?? []).map((item: any) => image(item?.media?.url)).join('')}</div>`;
+  if (part.type === 14) return '<hr class="tk-template-separator">';
+  if (part.type === 1) {
+    const buttons = (part.components ?? []).map((button: any) => button?.type === 3
+      ? `<span class="tk-template-button">${inline(button.placeholder || 'Choose an option')}⌄</span>`
+      : `<span class="tk-template-button">${button?.emoji?.name ? `${inline(button.emoji.name)} ` : ''}${inline(button?.label)}</span>`).join('');
+    return `<div class="tk-template-buttons">${buttons}</div>`;
+  }
+  return '';
+};
+let content = '';
+let embeds: any[] = [];
+let v2Parts: any[] = [];
+if (Array.isArray(data?.v2?.components) && data.v2.components.length) v2Parts = data.v2.components;
+else if (Array.isArray(data?.embeds)) { content = data.content ?? ''; embeds = data.embeds; }
+else {
+  content = data.content ?? '';
+  const looksLikeEmbed = data?.title || data?.description || data?.author?.name || data?.footer?.text || data?.fields?.length || data?.image || data?.thumbnail || data?.color != null;
+  if (looksLikeEmbed) embeds = [data];
+}
+const renderedContent = block(content);
+const renderedV2 = v2Parts.map(renderV2Part).join('');
+---
+<div class="tk-template-preview">
+  {renderedContent && <div class="tk-template-text" set:html={renderedContent} />}
+  {v2Parts.length > 0 && <div class="tk-template-card" set:html={renderedV2} />}
+  {embeds.slice(0, 10).map((embed) => (
+    <div class="tk-template-embed" style={`border-left-color:${colorOf(embed?.color)}`}>
+      {embed?.author?.name && <div class="tk-template-author">{embed.author.icon && <img src={imageUrl(embed.author.icon)} alt="" />}{embed.author.name}</div>}
+      {embed?.thumbnail && <img class="tk-template-thumb" src={imageUrl(typeof embed.thumbnail === 'string' ? embed.thumbnail : embed.thumbnail.url)} alt="" loading="lazy" referrerpolicy="no-referrer" />}
+      {embed?.title && <div class="tk-template-title" set:html={inline(embed.title)} />}
+      {embed?.description && <div class="tk-template-text" set:html={block(embed.description)} />}
+      {Array.isArray(embed?.fields) && embed.fields.length > 0 && <div class="tk-template-fields">{embed.fields.slice(0, 25).map((field: any) => <div class:list={['tk-template-field', { inline: field.inline }]}><b set:html={inline(field.name)} /><div class="tk-template-text" set:html={block(field.value)} /></div>)}</div>}
+      {embed?.image && <img class="tk-template-image" src={imageUrl(typeof embed.image === 'string' ? embed.image : embed.image.url)} alt="" loading="lazy" referrerpolicy="no-referrer" />}
+      {embed?.footer?.text && <div class="tk-template-footer">{embed.footer.icon && <img src={imageUrl(embed.footer.icon)} alt="" />}<span set:html={inline(embed.footer.text)} /></div>}
+    </div>
+  ))}
+  {!renderedContent && v2Parts.length === 0 && embeds.length === 0 && <p class="tk-template-empty">{dt('This saved design has no previewable content.')}</p>}
+</div>
+
+<style is:global>
+  .tk-template-preview { display: grid; gap: 8px; min-width: 0; color: #dbdee1; font: 13px/1.45 var(--sans, Arial, sans-serif); }
+  .tk-template-card, .tk-template-embed, .tk-template-subcard { min-width: 0; border: 1px solid #3f4147; border-left: 4px solid #5865f2; border-radius: 6px; background: #2b2d31; padding: 10px 12px; }
+  .tk-template-card, .tk-template-subcard { display: grid; gap: 8px; }
+  .tk-template-embed { overflow: hidden; }
+  .tk-template-text { min-width: 0; overflow-wrap: anywhere; }
+  .tk-template-text .ds-p { margin: 0; white-space: pre-wrap; }
+  .tk-template-text .ds-h { margin: 0; font-weight: 700; }
+  .tk-template-text .ds-h1 { font-size: 16px; }
+  .tk-template-text .ds-h2 { font-size: 14px; }
+  .tk-template-text .ds-h3 { font-size: 13px; }
+  .tk-template-text .ds-li { margin-left: 8px; }
+  .tk-template-text .ds-li::before { content: '• '; }
+  .tk-template-text .ds-gap { height: 6px; }
+  .tk-template-text .ds-small { font-size: 11px; color: #b5bac1; }
+  .tk-template-preview .ds-emoji { width: 1.25em; height: 1.25em; vertical-align: -0.28em; object-fit: contain; }
+  .tk-template-preview .ds-mention { color: #c9cdfb; background: #414675; border-radius: 3px; padding: 0 2px; }
+  .tk-template-preview .ds-link { color: #00a8fc; }
+  .tk-template-preview code { border-radius: 3px; padding: 1px 4px; background: #1e1f22; font: 12px var(--mono, monospace); }
+  .tk-template-preview .ds-pre { overflow: auto; margin: 0; padding: 8px; background: #1e1f22; border-radius: 5px; white-space: pre-wrap; }
+  .tk-template-title { padding: 2px 0 6px; font-size: 14px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+  .tk-template-title .ds-emoji { display: inline-block !important; width: 1.2em; height: 1.2em; margin: 0 .12em 0 0; vertical-align: -0.22em; white-space: nowrap; }
+  .tk-template-author, .tk-template-footer { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; font-size: 11px; font-weight: 600; }
+  .tk-template-footer { margin: 7px 0 0; padding-top: 6px; border-top: 1px solid #3f4147; color: #b5bac1; font-weight: 400; }
+  .tk-template-author img, .tk-template-footer img { width: 18px; height: 18px; border-radius: 50%; object-fit: cover; }
+  .tk-template-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .tk-template-field { min-width: 0; overflow-wrap: anywhere; }
+  .tk-template-field.inline { grid-column: span 1; }
+  .tk-template-field:not(.inline) { grid-column: 1 / -1; }
+  .tk-template-field b { display: block; margin-bottom: 3px; }
+  .tk-template-image { display: block; width: 100%; max-height: 240px; margin-top: 8px; border-radius: 5px; object-fit: cover; }
+  .tk-template-thumb { float: right; width: 72px; height: 72px; margin: 2px 0 8px 10px; border-radius: 5px; object-fit: cover; }
+  .tk-template-section { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .tk-template-section > div:first-child { flex: 1; min-width: 0; }
+  .tk-template-section .tk-template-thumb { flex: 0 0 48px; width: 48px; height: 48px; margin: 0; }
+  .tk-template-gallery, .tk-template-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tk-template-gallery img { width: min(100%, 150px); height: 90px; object-fit: cover; border-radius: 6px; }
+  .tk-template-button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 5px; background: #4e5058; color: white; font-weight: 600; }
+  .tk-template-separator { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid #3f4147; }
+  .tk-template-empty { margin: 0; color: #b5bac1; font-size: 12px; }
+  @media (max-width: 520px) { .tk-template-fields { grid-template-columns: minmax(0, 1fr); } .tk-template-field.inline { grid-column: 1; } }
+</style>

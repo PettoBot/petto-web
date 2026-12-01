@@ -6,8 +6,9 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const bundle = async (entry) => {
   const out = await build({ entryPoints: [`${root}${entry}`], bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent' });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);

@@ -126,9 +126,10 @@ export default function PermissionsApp({ guildId, roles, everyonePermissions, in
     const verdict = (c: Cmd): Verdict => {
       if (c.disabledServer) return { ok: false, reason: t('Disabled in the server') };
       if (admin) return { ok: true, reason: c.disabledChannels.length ? t('Yes, except in {a} channels', { a: c.disabledChannels.length }) : t('Administrator: always') };
-      const need = big(c.permissions);
-      if (need && (bits & need) !== need) return { ok: false, reason: t('Needs {a} in Discord', { a: c.permissionNames.map((p) => permissionText[p] ?? p).join(', ') }) };
       const required = levels[c.name] ?? 0;
+      const need = big(c.permissions);
+      const hasDiscordPermission = !need || (bits & need) === need;
+      if (!hasDiscordPermission && required <= 0) return { ok: false, reason: t('Needs {a} in Discord', { a: c.permissionNames.map((p) => permissionText[p] ?? p).join(', ') }) };
       if (required > level) return { ok: false, reason: t('Needs level {a} (has {b})', { a: required, b: level }) };
       if (c.restrictRoles.length && !(role && c.restrictRoles.includes(role.id))) return { ok: false, reason: t('Only for {a}', { a: c.restrictRoles.map((id) => `@${roleById.get(id)?.name ?? id}`).join(', ') }) };
       return { ok: true, reason: c.disabledChannels.length ? t('Yes, except in {a} channels', { a: c.disabledChannels.length }) : t('Can use it') };
@@ -160,20 +161,12 @@ export default function PermissionsApp({ guildId, roles, everyonePermissions, in
 
   return (
     <div className="pmx">
-      <div className="pmx-steps" aria-label={t('How Petto decides')}>
-        {[['1', t('Not disabled'), t('!disablecommand turns a command off in the server or in some channels. Nobody skips it.')],
-          ['2', t('Discord permission'), t('Commands that change the server ask for the Discord permission of the action, like Ban Members.')],
-          ['3', t('Petto level'), t('A command can need a level from 0 to 100. Members get the level of their groups; everyone has the @everyone level.')],
-          ['4', t('Role restriction'), t('!restrictcommand lets only some roles use a command.')]].map(([n, title, body]) => (
-          <div className="pmx-step" key={n}><b>{n}</b><div><strong>{title}</strong><span>{body}</span></div></div>
-        ))}
-        <p className="pmx-bypass">{t('The owner and Administrators skip steps 2 to 4.')}</p>
-      </div>
-
       {notice && <div className={`pmx-notice ${notice.ok ? 'ok' : 'err'}`} role="status">{notice.text}</div>}
 
       <div className="pmx-card">
         <header className="pmx-card-head"><h2>{t('Level groups')}</h2><span className="pmx-muted">{t('Each group gives its level to its roles and members. The highest one counts.')}</span></header>
+        <div className="pmx-how"><b>{t('Set up levels: create a group, choose its level, add roles or member IDs, then set a minimum level on commands below.')}</b></div>
+        <div className="pmx-how"><b>{t('Example: give Staff level 1 and set the channel command to require level 1. Staff can then use prefix channel commands without Manage Channels on their Discord role. Petto still needs Manage Channels. Slash commands still require the member’s Discord permission.')}</b></div>
         <div className="pmx-groups">
           {[...groups].sort((a, b) => Number(b.isBase) - Number(a.isBase) || b.level - a.level).map((g) => (
             <article className="pmx-group" key={g.id}>
@@ -227,7 +220,7 @@ export default function PermissionsApp({ guildId, roles, everyonePermissions, in
       </div>
 
       <div className="pmx-card pmx-preview">
-        <header className="pmx-card-head"><h2>{t('Who can use what')}</h2><span className="pmx-muted">{t('Pick a role to see, command by command, whether its members can use it and why.')}</span></header>
+        <header className="pmx-card-head"><h2>{t('Who can use what')}</h2><span className="pmx-muted">{t('Pick a role to see which commands it can use and the exact reason when one is blocked.')}</span></header>
         <div className="pmx-preview-row">
           <select value={previewRole} onChange={(e) => { setPreviewRole(e.currentTarget.value); if (!e.currentTarget.value && (filter === 'can' || filter === 'cannot')) setFilter('all'); }} aria-label={t('Preview a role')}>
             <option value="">{t('No preview')}</option>
@@ -235,6 +228,7 @@ export default function PermissionsApp({ guildId, roles, everyonePermissions, in
             {roles.map((r) => <option key={r.id} value={r.id}>@{r.name}</option>)}
           </select>
           {preview && <span className="pmx-preview-sum"><b>{allowedCount}</b>/{commands.length} {t('commands')} · {preview.admin ? t('Administrator') : t('Level {a}', { a: preview.level })}</span>}
+          {!preview && <p className="pmx-preview-note">{t('Pick a role to see which commands it can use and the exact reason when one is blocked.')}</p>}
         </div>
       </div>
 

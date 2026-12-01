@@ -28,10 +28,17 @@ const isRead = (request?: Request) => ['GET', 'HEAD'].includes(String(request?.m
  * (often 150-400 ms, sometimes seconds, and rate limited) on the first page of a visit was the slowest part of opening the dashboard. A
  * visitor who lost Manage Server can at most look at (never change) a server for that one more page.
  */
-export function getCachedUserGuilds(accessToken: string, request?: Request, options: { forAccess?: boolean } = {}): Promise<any[]> {
-  return memoPerRequest(request, options.forAccess ? 'user-guilds:access' : 'user-guilds', async () => {
+export function getCachedUserGuilds(accessToken: string, request?: Request, options: { forAccess?: boolean; forceRefresh?: boolean } = {}): Promise<any[]> {
+  const memoKey = options.forceRefresh ? 'user-guilds:force-refresh' : options.forAccess ? 'user-guilds:access' : 'user-guilds';
+  return memoPerRequest(request, memoKey, async () => {
     const key = `user-guilds:${await digestKey(accessToken)}`;
-    return cached(key, () => fetchUserGuilds(accessToken), { freshMs: USER_GUILDS_FRESH_MS, staleMs: USER_GUILDS_STALE_MS, allowStale: isRead(request), shared: true });
+    if (options.forceRefresh) await invalidate(key);
+    return cached(key, () => fetchUserGuilds(accessToken), {
+      freshMs: USER_GUILDS_FRESH_MS,
+      staleMs: USER_GUILDS_STALE_MS,
+      allowStale: options.forceRefresh ? false : isRead(request),
+      shared: true,
+    });
   });
 }
 

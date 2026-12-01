@@ -8,6 +8,7 @@ import { hasPremiumForGuild } from '../../../../utils/premium';
 import { callPettoGiveaway } from '../../../../utils/pettoBotApi';
 import { makeT, getDashLang } from '../../../../i18n/dash';
 import { planLimits } from '../../../../utils/planLimits';
+import { loadDashLayoutData } from '../../../../utils/dashLayoutData';
 const dt = makeT(getDashLang(Astro));
 
 const { id } = Astro.params as { id: string };
@@ -19,8 +20,12 @@ const apiKey = getEnv(Astro, 'PETTO_BOT_API_SECRET');
 const auth = await getGuildSession(Astro, id);
 if ('redirect' in auth) return Astro.redirect(auth.redirect);
 const { session } = auth;
+const { botIdentity } = await loadDashLayoutData(Astro, id, session);
 const premiumActive = await hasPremiumForGuild(Astro, session.userId, id);
 const giveawayPresetLimit = planLimits(premiumActive).giveawayPresets;
+
+const giveawayLogEvents = ['created', 'ended', 'rerolled', 'started', 'deleted', 'edited', 'blacklist_added', 'blacklist_removed'] as const;
+const logWebhookPattern = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d{15,25}\/[\w.-]{20,}$/;
 
 if (!botToken || !apiUrl || !apiKey) return Astro.redirect('/dash/manage?error=server_not_configured');
 
@@ -46,8 +51,8 @@ if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
   const action = String(form.get('action') ?? '');
 
-  if (action === 'start_giveaway' || action === 'edit_giveaway' || action === 'end_giveaway' || action === 'reroll_giveaway') {
-    const verb = action === 'start_giveaway' ? 'start' : action === 'edit_giveaway' ? 'edit' : action === 'end_giveaway' ? 'end' : 'reroll';
+  if (action === 'start_giveaway' || action === 'edit_giveaway' || action === 'end_giveaway' || action === 'reroll_giveaway' || action === 'delete_giveaway' || action === 'add_blacklist_user' || action === 'remove_blacklist_user') {
+    const verb = action === 'start_giveaway' ? 'start' : action === 'edit_giveaway' ? 'edit' : action === 'end_giveaway' ? 'end' : action === 'reroll_giveaway' ? 'reroll' : action === 'delete_giveaway' ? 'delete' : action === 'add_blacklist_user' ? 'blacklist_add' : 'blacklist_remove';
     const result = await callPettoGiveaway(Astro, id, session.userId, verb, {
       id: Number(form.get('giveaway_id') ?? 0),
       prize: String(form.get('prize') ?? ''),
@@ -58,6 +63,8 @@ if (Astro.request.method === 'POST') {
       preset: String(form.get('preset') ?? ''),
       embed_template: String(form.get('embed_template') ?? ''),
       entry_mode: String(form.get('entry_mode') ?? ''),
+      target_user_id: String(form.get('target_user_id') ?? ''),
+      reason: String(form.get('reason') ?? ''),
     });
     if (result.ok) {
       saved = true;
@@ -100,6 +107,69 @@ if (Astro.request.method === 'POST') {
       }),
     });
     saved = true;
+  } else if (action === 'save_giveaway_logs') {
+    const defaultChannel = String(form.get('default_channel_id') ?? '').trim();
+    const discordChannelsRes = await getGuildList(Astro, id, botToken, 'channels');
+    const discordChannels = discordChannelsRes.ok ? await discordChannelsRes.json().catch(() => []) : [];
+    const availableChannels = new Set((Array.isArray(discordChannels) ? discordChannels : [])
+      .filter((channel: any) => Number(channel.type) === 0 || Number(channel.type) === 5)
+      .map((channel: any) => String(channel.id)));
+    if (defaultChannel && !availableChannels.has(defaultChannel)) {
+      giveawayError = dt('Choose a text channel from this server for giveaway logs.');
+    } else {
+      const existingRowsRes = await fetch(`${apiUrl}/rest/v1/giveaway_log_settings?guild_id=eq.${id}&select=event,webhook_url`, { headers: apiHeaders, signal: AbortSignal.timeout(8_000) }).catch(() => null);
+      if (!existingRowsRes?.ok) giveawayError = dt('Could not save giveaway log settings. Try again.');
+      const existingRows = existingRowsRes?.ok ? await existingRowsRes.json().catch(() => []) : [];
+      const existingWebhooks = new Map<string, string>(existingRows.map((row: any): [string, string] => [String(row.event), String(row.webhook_url ?? '')]));
+      const rows = [];
+      for (const event of giveawayLogEvents) {
+        const destinationType: 'webhook' | 'channel' = String(form.get(`${event}_destination_type`) ?? 'channel') === 'webhook' ? 'webhook' : 'channel';
+        const channelId = String(form.get(`${event}_channel_id`) ?? '').trim();
+        const typedWebhook = String(form.get(`${event}_webhook_url`) ?? '').trim();
+        const webhookUrl = typedWebhook || existingWebhooks.get(event) || '';
+        const colorText = String(form.get(`${event}_color`) ?? '#5865f2').trim();
+        const color = /^#[0-9a-f]{6}$/i.test(colorText) ? Number.parseInt(colorText.slice(1), 16) : 0x5865f2;
+        if (channelId && !availableChannels.has(channelId)) {
+          giveawayError = dt('Choose a text channel from this server for giveaway logs.');
+          break;
+        }
+        if (form.get(`${event}_enabled`) === 'on' && destinationType === 'webhook' && !logWebhookPattern.test(webhookUrl)) {
+          giveawayError = dt('Enter a Discord webhook URL for this giveaway log.');
+          break;
+        }
+        if (form.get(`${event}_enabled`) === 'on' && destinationType === 'channel' && !channelId && !defaultChannel) {
+          giveawayError = dt('Choose a default or event channel for each enabled giveaway log.');
+          break;
+        }
+        rows.push({
+          guild_id: id,
+          event,
+          enabled: form.get(`${event}_enabled`) === 'on',
+          destination_type: destinationType,
+          channel_id: destinationType === 'channel' ? channelId || null : null,
+          webhook_url: destinationType === 'webhook' ? webhookUrl : null,
+          color,
+        });
+      }
+      if (!giveawayError) {
+        const [defaultRes, eventsRes] = await Promise.all([
+          fetch(`${apiUrl}/rest/v1/giveaway_log_defaults?on_conflict=guild_id`, {
+            method: 'POST',
+            headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify({ guild_id: id, channel_id: defaultChannel || null, updated_at: new Date().toISOString() }),
+            signal: AbortSignal.timeout(8_000),
+          }).catch(() => null),
+          fetch(`${apiUrl}/rest/v1/giveaway_log_settings?on_conflict=guild_id,event`, {
+            method: 'POST',
+            headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify(rows.map((row) => ({ ...row, updated_at: new Date().toISOString() }))),
+            signal: AbortSignal.timeout(8_000),
+          }).catch(() => null),
+        ]);
+        if (defaultRes?.ok && eventsRes?.ok) saved = true;
+        else giveawayError = dt('Could not save giveaway log settings. Try again.');
+      }
+    }
   } else if (action === 'add_preset') {
     const name = String(form.get('name') ?? '').trim().slice(0, 40);
     if (name) {
@@ -172,18 +242,21 @@ if (Astro.request.method === 'POST') {
 }
 
 // Only the section on screen is drawn, so only what it shows is read.
-const GIVEAWAY_SECTIONS = ['settings', 'presets', 'active'];
+const GIVEAWAY_SECTIONS = ['settings', 'presets', 'active', 'blacklist', 'logs'];
 const shown = GIVEAWAY_SECTIONS.includes(section) ? section : 'settings';
 const needs = (...sections: string[]) => sections.includes(shown);
-const [guildInfo, configRes, activeRes, presetsRes, rolesRes, embedTemplatesRes, channelsRes, endedRes] = await Promise.all([
+const [guildInfo, configRes, activeRes, presetsRes, rolesRes, embedTemplatesRes, channelsRes, endedRes, logDefaultsRes, logSettingsRes, blacklistRes] = await Promise.all([
   getGuildInfo(id, botToken),
   needs('settings') ? fetch(`${apiUrl}/rest/v1/giveaway_config?guild_id=eq.${id}&select=*`, { headers: apiHeaders }) : null,
   needs('active') ? fetch(`${apiUrl}/rest/v1/giveaways?guild_id=eq.${id}&ended=eq.false&select=id,prize,winners_count,ends_at,host_id,channel_id,message_id&order=ends_at.asc`, { headers: apiHeaders }) : null,
   needs('presets', 'active') ? fetch(`${apiUrl}/rest/v1/giveaway_presets?guild_id=eq.${id}&select=id,name,min_level,min_voice_level&order=name.asc`, { headers: apiHeaders }) : null,
   needs('presets') ? getGuildList(Astro, id, botToken, 'roles') : null,
   needs('settings', 'active') ? fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&select=name&order=name.asc`, { headers: apiHeaders }) : null,
-  needs('active') ? getGuildList(Astro, id, botToken, 'channels') : null,
+  needs('active', 'logs') ? getGuildList(Astro, id, botToken, 'channels') : null,
   needs('active') ? fetch(`${apiUrl}/rest/v1/giveaways?guild_id=eq.${id}&ended=eq.true&select=id,prize,winners_count,ends_at,channel_id,message_id&order=ends_at.desc&limit=8`, { headers: apiHeaders }) : null,
+  needs('logs') ? fetch(`${apiUrl}/rest/v1/giveaway_log_defaults?guild_id=eq.${id}&select=channel_id`, { headers: apiHeaders, signal: AbortSignal.timeout(8_000) }).catch(() => null) : null,
+  needs('logs') ? fetch(`${apiUrl}/rest/v1/giveaway_log_settings?guild_id=eq.${id}&select=event,enabled,destination_type,channel_id,webhook_url,color`, { headers: apiHeaders, signal: AbortSignal.timeout(8_000) }).catch(() => null) : null,
+  needs('blacklist') ? fetch(`${apiUrl}/rest/v1/giveaway_blacklist?guild_id=eq.${id}&select=user_id,reason,added_by,added_at&order=added_at.desc`, { headers: apiHeaders }) : null,
 ]);
 if (!guildInfo) return Astro.redirect('/dash/manage?error=bot_not_in_guild');
 
@@ -249,6 +322,23 @@ const channels = (Array.isArray(allChannels) ? allChannels : [])
   .map((ch: any) => ({ id: ch.id, name: ch.name }));
 const ended = (endedRes?.ok ? await endedRes.json() : []).map((g: any) => ({ id: g.id, prize: g.prize, winnersCount: g.winners_count, endsAt: g.ends_at, channelId: g.channel_id, messageId: g.message_id }));
 const embedTemplateNames = embedTemplatesRes?.ok ? (await embedTemplatesRes.json()).map((t: any) => t.name) : [];
+const rawLogDefaults = logDefaultsRes?.ok ? await logDefaultsRes.json().catch(() => null) : null;
+const rawLogSettings = logSettingsRes?.ok ? await logSettingsRes.json().catch(() => null) : null;
+const giveawayLogsUnavailable = needs('logs') && (!channelsRes?.ok || !Array.isArray(rawLogDefaults) || !Array.isArray(rawLogSettings));
+const giveawayLogDefaultChannelId = Array.isArray(rawLogDefaults) ? rawLogDefaults[0]?.channel_id ?? '' : '';
+const giveawayLogSettings = giveawayLogEvents.map((event) => {
+  const row = (Array.isArray(rawLogSettings) ? rawLogSettings : []).find((setting: any) => setting.event === event);
+  const color = Number(row?.color);
+  return {
+    event,
+    enabled: Boolean(row?.enabled),
+    destinationType: (row?.destination_type === 'webhook' ? 'webhook' : 'channel') as 'webhook' | 'channel',
+    channelId: String(row?.channel_id ?? ''),
+    hasWebhookUrl: Boolean(row?.webhook_url),
+    color: `#${(Number.isInteger(color) && color >= 0 && color <= 0xffffff ? color : 0x5865f2).toString(16).padStart(6, '0')}`,
+  };
+});
+const giveawayBlacklist = blacklistRes?.ok ? await blacklistRes.json() : [];
 ---
 <DashGiveaways
   user={session}
@@ -259,11 +349,16 @@ const embedTemplateNames = embedTemplatesRes?.ok ? (await embedTemplatesRes.json
   guildId={id}
   guildName={guildInfo.name}
   guildIcon={guildInfo.icon ?? '/assets/mascot-icon.webp'}
+  botIdentity={botIdentity}
   config={config}
   active={active}
   presets={presets}
   roles={roles}
   embedTemplateNames={embedTemplateNames}
+  giveawayLogSettings={giveawayLogSettings}
+  giveawayLogDefaultChannelId={giveawayLogDefaultChannelId}
+  giveawayLogsUnavailable={giveawayLogsUnavailable}
+  giveawayBlacklist={giveawayBlacklist}
   premiumActive={premiumActive}
   saved={saved}
   section={section}

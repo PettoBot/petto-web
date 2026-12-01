@@ -8,7 +8,6 @@ import Preview from './Preview';
 import V2Editor from '../v2/V2Editor';
 import ButtonActions from './ButtonActions';
 import V2Preview from '../v2/V2Preview';
-import VariablesPanel from './VariablesPanel';
 import EmbedColorPicker from './EmbedColorPicker';
 import { type EmbedData, type LinkButton, type TemplateData, BUTTON_STYLES, emptyEmbed, emptyButton, emptyAction, emptyTemplate, emptyV2, normalizeTemplateData, encodeShareCode, decodeShareCode, readReactions } from './types';
 import { questStarterV2 } from '../../utils/questTemplate';
@@ -23,13 +22,14 @@ interface Props {
   guildId: string;
   botName: string;
   botIcon: string;
+  userName: string;
   userAvatarUrl: string;
   decorationUrl?: string;
   nameplateUrl?: string;
   guildIconUrl: string;
   initialTemplateNames: string[];
   initialSelected: string;
-  channels: { id: string; name: string }[];
+  channels: { id: string; name: string; category?: string; position?: number }[];
   generatorUrl: string;
   serverName: string;
   variableGroups?: { label: string; vars: { tok: string; desc: string }[] }[] | null;
@@ -53,10 +53,12 @@ async function api(guildId: string, apiPath: string, path: string, init?: Reques
 }
 
 const STYLE_LABELS: Record<string, string> = { blurple: 'Blurple', green: 'Green', grey: 'Grey', red: 'Red' };
+const DIRECT_MODE = '__direct__';
 
-export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, initialTemplateNames, initialSelected, channels, generatorUrl, serverName, variableGroups, apiPath = 'embeds-api', maxEmbeds = 10, allowTestSend = true, allowButtonEmoji = true, maxTemplates, testSendNote }: Props) {
+export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, initialTemplateNames, initialSelected, channels, generatorUrl, serverName, variableGroups, apiPath = 'embeds-api', maxEmbeds = 10, allowTestSend = true, allowButtonEmoji = true, maxTemplates, testSendNote }: Props) {
   const [names, setNames] = useState(initialTemplateNames);
   const [selected, setSelected] = useState(initialSelected);
+  const isDirect = selected === DIRECT_MODE;
   const [data, setData] = useState<TemplateData>(emptyTemplate());
   const [activeEmbed, setActiveEmbed] = useState(0);
   const [newName, setNewName] = useState('');
@@ -65,10 +67,15 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
   const [flash, setFlash] = useState<string | null>(null);
   // A template is named from the start: the editor waits (grey blocks) instead of showing an empty one for a moment first.
   const [loading, setLoading] = useState(Boolean(initialSelected));
-  const [sendTarget, setSendTarget] = useState('dm');
+  const [loadError, setLoadError] = useState(false);
+  const [loadRetry, setLoadRetry] = useState(0);
+  const [sendTarget, setSendTarget] = useState(channels[0]?.id ?? 'dm');
   const [sending, setSending] = useState(false);
   const [pendingImport, setPendingImport] = useState<{ data: TemplateData; name: string } | null>(null);
   const [importText, setImportText] = useState('');
+  const [fetchRef, setFetchRef] = useState('');
+  const [fetchChannel, setFetchChannel] = useState(channels[0]?.id ?? '');
+  const [fetchingMsg, setFetchingMsg] = useState(false);
   const cardsEnabled = apiPath === 'embeds-api';
   const [cardNames, setCardNames] = useState<{ name: string; data: unknown }[]>([]);
   const [cardImage, setCardImage] = useState('');
@@ -81,7 +88,19 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
   const contentRef = useRef<HTMLTextAreaElement>(null);
   // The app is uncovered from the top down when it appears, like the rest of the dashboard.
   const rootRef = useRef<HTMLDivElement>(null);
+  const formColRef = useRef<HTMLDivElement>(null);
   useRevealWhen(rootRef, true, true);
+  useEffect(() => {
+    const node = formColRef.current;
+    const editor = node?.closest<HTMLElement>('.ebr-editor');
+    if (!node || !editor) return;
+    const sync = () => editor.style.setProperty('--ebr-form-h', `${Math.round(node.getBoundingClientRect().height)}px`);
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [selected, loading]);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
   // The template as it was loaded or last saved: what "discard" on the dashboard's bar of unsaved changes goes back to.
@@ -95,32 +114,69 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
   const remember = (key: string, value: string) => { try { sessionStorage.setItem(`${storeKey}:${key}`, value); } catch { /* the tab keeps no memory: nothing is lost */ } };
   const recall = (key: string) => { try { return sessionStorage.getItem(`${storeKey}:${key}`); } catch { return null; } };
   function pick(name: string) {
+    if (name === selected) return;
+    if (name === DIRECT_MODE) {
+      setSelected(DIRECT_MODE);
+      setLoading(false);
+      setLoadError(false);
+      setDirty(false);
+      setData(emptyTemplate());
+      savedData.current = null;
+      setActiveEmbed(0);
+      setNewOpen(false);
+      return;
+    }
+    // Immediately switch to loading skeleton if not cached so the previous template's preview never lingers.
+    if (!cache.current[name]) setLoading(true);
     setSelected(name);
     remember('selected', name);
     if (apiPath === 'embeds-api') { try { const url = new URL(window.location.href); url.searchParams.set('name', name); window.history.replaceState(window.history.state, '', url); } catch { /* the address is a convenience */ } }
   }
-  function chooseEmbed(i: number) { setActiveEmbed(i); if (selected) remember(`embed:${selected}`, String(i)); }
+  function chooseEmbed(i: number) { setActiveEmbed(i); if (selected && !isDirect) remember(`embed:${selected}`, String(i)); }
 
   useEffect(() => {
-    if (!selected) { setData(emptyTemplate()); savedData.current = null; return; }
+    if (!selected || selected === DIRECT_MODE) {
+      if (!selected) { setData(emptyTemplate()); savedData.current = null; setLoading(false); }
+      return;
+    }
     const cached = cache.current[selected];
     const wanted = Number(recall(`embed:${selected}`) ?? 0) || 0;
-    if (cached) { setData(cached); savedData.current = cached; setDirty(false); setActiveEmbed(Math.max(0, Math.min(wanted, cached.embeds.length - 1))); } else { setLoading(true); setActiveEmbed(0); }
+    setLoadError(false);
+    if (cached) {
+      setData(cached);
+      savedData.current = cached;
+      setDirty(false);
+      setLoading(false);
+      setActiveEmbed(Math.max(0, Math.min(wanted, Math.max(0, cached.embeds.length - 1))));
+    } else {
+      setLoading(true);
+      setActiveEmbed(0);
+    }
     let current = true;
-    api(guildId, apiPath, `?name=${encodeURIComponent(selected)}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((row) => {
-        if (!row || !current) return;
-        const loaded = normalizeTemplateData(row.data);
-        cache.current[selected] = loaded;
-        // Edits made while it was refreshing win over what came back.
-        if (cached && dirtyRef.current) return;
-        setData(loaded); savedData.current = loaded; setDirty(false);
-        setActiveEmbed(Math.max(0, Math.min(wanted, loaded.embeds.length - 1)));
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 10_000);
+    api(guildId, apiPath, `?name=${encodeURIComponent(selected)}`, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`Template request failed (${r.status})`);
+        return r.json();
       })
-      .finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [selected, guildId, apiPath]);
+      .then((row) => {
+        if (!row || !current) throw new Error('Template response was empty');
+        const loaded = normalizeTemplateData(row.data);
+        const unchanged = cached && JSON.stringify(loaded) === JSON.stringify(cached);
+        cache.current[selected] = loaded;
+        // Edits made while refreshing win, and identical cached data never re-renders/flashes the preview.
+        if (unchanged || (cached && dirtyRef.current)) return;
+        setData(loaded); savedData.current = loaded; setDirty(false);
+        setActiveEmbed(Math.max(0, Math.min(wanted, Math.max(0, loaded.embeds.length - 1))));
+      })
+      .catch(() => { if (current && !cached) setLoadError(true); })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (current) setLoading(false);
+      });
+    return () => { current = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [selected, guildId, apiPath, loadRetry]);
 
   // Back on the page (a reload, a visit from another page): the template the person had open, unless the address names one.
   useEffect(() => {
@@ -160,7 +216,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
     const canvas = document.createElement('canvas');
     canvas.width = card.width; canvas.height = card.height;
     void drawCard(canvas, card as typeof row.data, {
-      context: { userId: '', userName: 'Petto', serverName, memberCount: 1204 },
+      context: { userId: '', userName, serverName, memberCount: 1204 },
       avatarUrl: userAvatarUrl,
       serverIconUrl: guildIconUrl,
       decorationUrl,
@@ -173,7 +229,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
       try { canvas.toBlob((blob) => { if (blob && !cancelled) setCardImage((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(blob); }); }); } catch { if (!cancelled) setCardFailed(true); /* tainted canvas */ }
     }).catch(() => { if (!cancelled) setCardFailed(true); });
     return () => { cancelled = true; };
-  }, [data.card?.name, cardNames, guildId, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, serverName]);
+  }, [data.card?.name, cardNames, guildId, userName, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, serverName]);
 
   useEffect(() => {
     if (!flash) return;
@@ -235,13 +291,13 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
   saveRef.current = handleSave;
   useEffect(() => {
     const w = window as unknown as { dglDirty?: (key: string, opts: object) => void; dglClean?: (key: string) => void };
-    if (!dirty || !w.dglDirty || !w.dglClean) return;
+    if (!dirty || isDirect || !w.dglDirty || !w.dglClean) return;
     w.dglDirty('embeds-editor', {
       save: () => saveRef.current(),
       discard: () => { if (savedData.current) setData(savedData.current); setDirty(false); },
     });
     return () => w.dglClean?.('embeds-editor');
-  }, [dirty]);
+  }, [dirty, isDirect]);
 
   async function handleDelete() {
     if (!selected) return;
@@ -291,13 +347,36 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
     window.open(`${generatorUrl}/#import=${encodeURIComponent(encodeShareCode(data))}`, '_blank', 'noopener');
   }
 
+  async function handleFetchMessage(intoDirect: boolean) {
+    if (!fetchRef.trim() || fetchingMsg) return;
+    setFetchingMsg(true);
+    const res = await api(guildId, apiPath, '', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'fetch_message', channel_id: fetchChannel, message_ref: fetchRef.trim() }),
+    }).catch(() => null);
+    setFetchingMsg(false);
+    if (!res) { notify(t("Couldn't fetch that message."), 'error'); return; }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.data) { notify(body.error ? t(body.error) : t("Couldn't fetch that message."), 'error'); return; }
+    const loaded = normalizeTemplateData(body.data);
+    if (intoDirect) {
+      setData(loaded);
+      setActiveEmbed(0);
+      setDirty(false);
+      notify(t('Message loaded.'));
+    } else {
+      setPendingImport({ data: loaded, name: 'imported-msg' });
+      notify(t('Message loaded. Name it to save as a template.'));
+    }
+  }
+
   async function handleSendTest() {
     setSending(true);
     const res = await api(guildId, apiPath, '', { method: 'POST', body: JSON.stringify({ action: 'test_send', data, channel_id: sendTarget }) }).catch(() => null);
     setSending(false);
-    if (!res) { notify(t("Couldn't send the test message."), 'error'); return; }
+    if (!res) { notify(t("Couldn't send the message."), 'error'); return; }
     const body = await res.json().catch(() => ({}));
-    notify(res.ok ? t('Test message sent.') : (body.error ? t(body.error) : t("Couldn't send the test message.")), res.ok ? 'ok' : 'error');
+    notify(res.ok ? (isDirect ? t('Message sent.') : t('Test message sent.')) : (body.error ? t(body.error) : t("Couldn't send the message.")), res.ok ? 'ok' : 'error');
   }
 
   function addEmbed() {
@@ -360,8 +439,8 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
   const cardPending = Boolean(data.card?.name) && !cardImage && !cardFailed && (!cardsLoaded || cardNames.some((c) => c.name === data.card?.name));
 
   const previewNode = data.v2
-    ? <><V2Preview doc={data.v2} cardImage={cardImage} cardPlacement={data.card?.placement} botName={botName} botIcon={botIcon} userAvatarUrl={userAvatarUrl} guildIconUrl={guildIconUrl} serverName={serverName} />{cardPending && <div className="ebr-card-shimmer" aria-hidden="true" />}</>
-    : <Preview data={data} cardImage={cardImage} cardPending={cardPending} botName={botName} botIcon={botIcon} userAvatarUrl={userAvatarUrl} guildIconUrl={guildIconUrl} serverName={serverName} />;
+    ? <><V2Preview doc={data.v2} cardImage={cardImage} cardPlacement={data.card?.placement} botName={botName} botIcon={botIcon} userName={userName} userAvatarUrl={userAvatarUrl} guildIconUrl={guildIconUrl} serverName={serverName} />{cardPending && <div className="ebr-card-shimmer" aria-hidden="true" />}</>
+    : <Preview data={data} cardImage={cardImage} cardPending={cardPending} botName={botName} botIcon={botIcon} userName={userName} userAvatarUrl={userAvatarUrl} guildIconUrl={guildIconUrl} serverName={serverName} />;
 
   const trash = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>;
   const upIcon = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>;
@@ -385,10 +464,15 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
 
       <div className="ebr-top">
         <div className="ebr-chips" role="tablist" aria-label={t('Templates')}>
+          {allowTestSend && apiPath === 'embeds-api' && (
+            <button type="button" role="tab" aria-selected={isDirect} className={`ebr-chip ebr-chip-direct${isDirect ? ' active' : ''}`} onClick={() => pick(DIRECT_MODE)}>
+              ✉ {t('Send message')}
+            </button>
+          )}
           {names.map((n) => (
             <button key={n} type="button" role="tab" aria-selected={n === selected} className={`ebr-chip${n === selected ? ' active' : ''}`} onClick={() => pick(n)}>{n}</button>
           ))}
-          <button type="button" className={`ebr-chip-new${newOpen ? ' open' : ''}`} aria-expanded={newOpen} onClick={() => setNewOpen((o) => !o)}>{t('+ New')}</button>
+          <button type="button" className={`ebr-chip-new${newOpen ? ' open' : ''}`} aria-expanded={newOpen} onClick={() => setNewOpen((o) => !o)}><span className="ebr-chip-new-plus" aria-hidden="true">+</span><span>{t('+ New').replace(/^\+\s*/, '')}</span></button>
         </div>
         <span className="ebr-limit-note">{maxTemplates ? t('{n}/{max} saved', { n: names.length, max: maxTemplates }) : t('{n} saved themes · unlimited', { n: names.length })}</span>
       </div>
@@ -418,25 +502,38 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
         </div>
       ) : loading ? (
         <div className="ebr-skeleton" aria-hidden="true"><i /><i /><i /></div>
+      ) : loadError ? (
+        <div className="ebr-empty ebr-load-error" role="alert">
+          <p className="ebr-empty-note">{t('Could not load this template.')}</p>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setLoading(true); setLoadError(false); setLoadRetry((n) => n + 1); }}>{t('Try again')}</button>
+        </div>
       ) : (
         <div className="ebr-editor ebr-fade" data-view={view} key={selected}>
-          <div className="ebr-head">
-            <div className="ebr-head-title">
-              <h2>{selected}</h2>
-              <span className={`ebr-state${dirty ? ' dirty' : ''}`}><i />{dirty ? t('Unsaved changes') : t('All changes saved')}</span>
-            </div>
-            <div className="ebr-head-actions">
-              <button type="button" className="btn btn-accent btn-sm" onClick={(ev) => { keepWidth(ev); handleSave(); }} disabled={saving || !dirty}>{saving ? t('Saving...') : t('Save changes')}</button>
-              <button type="button" className="btn btn-ghost btn-sm ebr-delete-btn" onClick={handleDelete} aria-label={t('Delete this template')} title={t('Delete this template')}>{trash}<span>{t('Delete this template')}</span></button>
-            </div>
-          </div>
-
           <div className="ebr-switch" role="tablist" aria-label={t('View')}>
             <button type="button" role="tab" aria-selected={view === 'edit'} onClick={() => setView('edit')}>{t('Edit')}</button>
             <button type="button" role="tab" aria-selected={view === 'preview'} onClick={() => setView('preview')}>{t('Preview')}</button>
           </div>
 
-          <div className="ebr-form-col">
+          <div className="ebr-form-col" ref={formColRef}>
+            {isDirect && (
+              <div className="ebr-direct-bar">
+                <div className="ebr-direct-head">
+                  <strong>{t('Send a message directly')}</strong>
+                  <span>{t('Compose or load any Discord message (including embeds and forwarded messages) and send it without saving a template.')}</span>
+                </div>
+                <div className="ebr-direct-fetch">
+                  <select value={fetchChannel} onChange={(ev) => setFetchChannel(ev.target.value)} aria-label={t('Channel')}>
+                    {channels.map((c) => <option key={c.id} value={c.id} data-cat={c.category ?? ''} data-order={c.position ?? 0}>#{c.name}</option>)}
+                  </select>
+                  <input type="text" value={fetchRef} onChange={(ev) => setFetchRef(ev.target.value)} placeholder={t('Message ID or Discord message link...')} aria-label={t('Message ID or Discord message link')} />
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleFetchMessage(true)} disabled={fetchingMsg || !fetchRef.trim()}>{fetchingMsg ? t('Loading...') : t('Load raw')}</button>
+                </div>
+                <div className="ebr-direct-mode">
+                  <button type="button" className={`btn btn-sm ${!data.v2 ? 'btn-accent' : 'btn-ghost'}`} onClick={() => data.v2 && setData(emptyTemplate())}>{t('Classic embed')}</button>
+                  <button type="button" className={`btn btn-sm ${data.v2 ? 'btn-accent' : 'btn-ghost'}`} onClick={() => !data.v2 && setData({ ...emptyTemplate(), v2: emptyV2() })}>{t('Components V2')}</button>
+                </div>
+              </div>
+            )}
             {data.v2 ? (
               <>
                 <Section title={t('Message')}>
@@ -455,7 +552,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
                   <div className="ebr-field">
                     <label>{t('Message content')}</label>
                     <GrowField ref={contentRef} data-ac="" rows={3} maxLength={2000} counter value={data.content} onChange={(v) => update({ content: v })} />
-                    <FormatToolbar targetRef={contentRef} onChange={(v) => update({ content: v })} />
+                    <FormatToolbar targetRef={contentRef} variables={variableGroups} onChange={(v) => update({ content: v })} />
                     <SilentHint />
                   </div>
                 </Section>
@@ -468,7 +565,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
                         <button type="button" className="ebr-tab-x" onClick={() => removeEmbed(i)} aria-label={t('Remove')} title={t('Remove')}>×</button>
                       </div>
                     ))}
-                    {data.embeds.length < maxEmbeds && <button type="button" className="ebr-tab-add" onClick={addEmbed}>{t('+ Add embed')}</button>}
+                    {data.embeds.length < maxEmbeds && <button type="button" className="ebr-tab-add" onClick={addEmbed}><span className="ebr-tab-add-plus" aria-hidden="true">+</span><span>{t('+ Add embed').replace(/^\+\s*/, '')}</span></button>}
                   </div>
 
                   {e ? (
@@ -477,12 +574,12 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
                         <div className="ebr-field">
                           <label>{t('Title')}</label>
                           <GrowField ref={titleRef} single data-ac="vars,emojis" maxLength={256} counter value={e.title} onChange={(v) => updateEmbed(activeEmbed, { title: v })} />
-                          <FormatToolbar targetRef={titleRef} onChange={(v) => updateEmbed(activeEmbed, { title: v })} />
+                          <FormatToolbar targetRef={titleRef} variables={variableGroups} onChange={(v) => updateEmbed(activeEmbed, { title: v })} />
                         </div>
                         <div className="ebr-field">
                           <label>{t('Description')}</label>
                           <GrowField ref={descRef} data-ac="" rows={4} maxLength={4096} counter value={e.description} onChange={(v) => updateEmbed(activeEmbed, { description: v })} />
-                          <FormatToolbar targetRef={descRef} onChange={(v) => updateEmbed(activeEmbed, { description: v })} />
+                          <FormatToolbar targetRef={descRef} variables={variableGroups} onChange={(v) => updateEmbed(activeEmbed, { description: v })} />
                         </div>
                       </Section>
 
@@ -544,14 +641,26 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
                 {reactionsField}
 
                 <Section title={t('Buttons')} meta={data.buttons.length ? `${data.buttons.length}/5` : undefined} defaultOpen={data.buttons.length > 0}>
-                  <div className="ebr-items">
+                  <div className="ebr-btn-rows">
                     {data.buttons.map((row, ri) => (
                       <div key={ri} className="ebr-btn-row-edit ebr-rise">
-                        <div className="ebr-btn-row-title">{t('Row {n}', { n: ri + 1 })}</div>
+                        <div className="ebr-btn-row-head">
+                          <div>
+                            <strong>{t('Row {n}', { n: ri + 1 })}</strong>
+                            <span>{row.length}/5</span>
+                          </div>
+                          {row.length < 5 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => addButton(ri)}>{t('+ Button')}</button>}
+                        </div>
                         {row.map((b, bi) => {
                           const isAction = Boolean(b.actions?.length);
                           return (
                             <div key={bi} className="ebr-btn-box">
+                              <div className="ebr-btn-card-head">
+                                <span>#{bi + 1}</span>
+                                <span className={`ebr-btn-sample ebr-btn-sample-${b.style ?? 'grey'}`}>
+                                  {b.emoji && <span aria-hidden="true">{b.emoji}</span>}{b.label || t('Button label')}
+                                </span>
+                              </div>
                               <div className="ebr-btn-edit">
                                 <div className="ebr-seg" role="group" aria-label={t('Button type')}>
                                   <button type="button" aria-pressed={!isAction} onClick={() => isAction && setButtonKind(ri, bi, 'link')}>{t('Link')}</button>
@@ -571,42 +680,44 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userAvatarU
                             </div>
                           );
                         })}
-                        {row.length < 5 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => addButton(ri)}>{t('+ Button')}</button>}
                       </div>
                     ))}
                   </div>
-                  {data.buttons.length < 5 && <button type="button" className="btn btn-ghost btn-sm" onClick={addButtonRow}>{t('+ Add button row')}</button>}
+                  {data.buttons.length < 5 && <button type="button" className="btn btn-ghost btn-sm ebr-add-button-row" onClick={addButtonRow}>{t('+ Add button row')}</button>}
                 </Section>
               </>
             )}
 
-            <Section title={t('Variables')} defaultOpen={false}>
-              <VariablesPanel groups={variableGroups} />
-            </Section>
-          </div>
-
-          <aside className="ebr-preview-col">
-            <div className="ebr-preview-card">
-              <div className="ebr-preview-label">{t('Preview')}</div>
-              {previewNode}
-            </div>
             <div className="ebr-tools">
-              <h3>{t('Test and share')}</h3>
+              <h3>{isDirect ? t('Send to Discord') : t('Test and share')}</h3>
               {allowTestSend ? (<>
                 <div className="ebr-tools-row">
-                  <select value={sendTarget} onChange={(ev) => setSendTarget(ev.target.value)} aria-label={t('Test and share')}>
+                  <select value={sendTarget} onChange={(ev) => setSendTarget(ev.target.value)} aria-label={t('Send to Discord')}>
                     <option value="dm">{t('My direct messages')}</option>
-                    {channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}
+                    {channels.map((c) => <option key={c.id} value={c.id} data-cat={c.category ?? ''} data-order={c.position ?? 0}>#{c.name}</option>)}
                   </select>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={(ev) => { keepWidth(ev); handleSendTest(); }} disabled={sending || dirty}>{sending ? t('Sending...') : t('Send test')}</button>
+                  <button type="button" className={`btn btn-sm ${isDirect ? 'btn-accent' : 'btn-ghost'}`} onClick={(ev) => { keepWidth(ev); handleSendTest(); }} disabled={sending || (!isDirect && dirty)}>{sending ? t('Sending...') : (isDirect ? t('Send message') : t('Send test'))}</button>
                 </div>
-                {dirty && <p className="ebr-tools-note">{t('Save your changes first, the test sends the saved template.')}</p>}
+                {!isDirect && dirty && <p className="ebr-tools-note">{t('Save your changes first, the test sends the saved template.')}</p>}
               </>) : (testSendNote ? <p className="ebr-tools-note">{testSendNote}</p> : null)}
               <div className="ebr-tools-row">
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleCopy('code')}>{t('Copy share code')}</button>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleCopy('json')}>{t('Copy JSON')}</button>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={openInGenerator}>{t('Open in Embed Generator')}</button>
               </div>
+            </div>
+
+            {!isDirect && (
+              <div className="ebr-foot-actions">
+                <button type="button" className="btn btn-ghost btn-sm ebr-delete-btn" onClick={handleDelete} aria-label={t('Delete this template')} title={t('Delete this template')}>{trash}<span>{t('Delete this template')}</span></button>
+              </div>
+            )}
+          </div>
+
+          <aside className="ebr-preview-col">
+            <div className="ebr-preview-card">
+              <div className="ebr-preview-label">{t('Preview')}</div>
+              {previewNode}
             </div>
           </aside>
         </div>

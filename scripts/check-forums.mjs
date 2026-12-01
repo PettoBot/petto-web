@@ -5,8 +5,9 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../', import.meta.url));
 const source = fs.readFileSync(`${root}src/utils/pettoBotApi.ts`, 'utf8');
 assert.ok(!/call\.response\??\.(json|text|arrayBuffer|blob)\(/.test(source), 'a caller reads the body again after botFetch read it (use call.data)');
 
