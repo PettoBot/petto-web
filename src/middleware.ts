@@ -11,6 +11,7 @@ import { dashLangRedirect } from './utils/dashPrefix.mjs';
 import { buildInfo } from './utils/buildInfo';
 import { startLatencyKeeping } from './utils/latencyStats';
 import { recordSupportEdit, supportRefusal, type SupportEditNote } from './utils/supportEdit';
+import { captureWebAuditDraft, recordWebAuditEntry } from './utils/webAuditLog';
 
 // On Discloud the site can read tables straight from PostgreSQL when PETTO_DATABASE_URL is set (see utils/directDb.ts).
 const directDatabase = __DIRECT_DB__ ? import('./utils/directDb').then((module) => module.installDirectDatabase()).catch(() => {}) : null;
@@ -76,6 +77,7 @@ async function guildPage(context: APIContext, next: MiddlewareNext): Promise<Res
 
   if (method !== 'GET' && method !== 'HEAD') {
     locals.dashVersion = await guildVersion(guildId);
+    const auditDraft = await captureWebAuditDraft(context, guildId, match[2]);
     const response = await next();
     const type = response.headers.get('content-type') ?? '';
     // Support mode (supportEdit.ts): the Petto owner changed a setting of a server he does not manage. The change leaves its trace for the
@@ -84,6 +86,9 @@ async function guildPage(context: APIContext, next: MiddlewareNext): Promise<Res
     if (supportNote && response.status < 400) await recordSupportEdit(context, supportNote, response.status);
     // A JSON route says "sign in again" to a write the gate refused: Support mode says what happened instead.
     if (locals.supportRefused && type.includes('json')) return supportRefusal(context);
+    if (auditDraft && response.status < 400 && !locals.supportRefused) {
+      void recordWebAuditEntry(context, auditDraft);
+    }
     const answered = response.status < 400 && (type.includes('text/html') || (response.status >= 300 && response.status < 400));
     const changed = new Set(requestGuildChanges());
     if (answered) changed.add(guildId);

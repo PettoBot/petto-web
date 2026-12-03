@@ -1,0 +1,375 @@
+---
+export const prerender = false;
+import DashGeometryDash from '../../../../components/DashGeometryDash.astro';
+import { getGuildSession } from '../../../../utils/dashAuth';
+import { getEnv } from '../../../../utils/env';
+import { getGuildInfo, getGuildList } from '../../../../utils/discord';
+
+const { id } = Astro.params as { id: string };
+const botToken = getEnv(Astro, 'DISCORD_TOKEN');
+const apiUrl = getEnv(Astro, 'PETTO_BOT_API_URL');
+const apiKey = getEnv(Astro, 'PETTO_BOT_API_SECRET');
+
+const auth = await getGuildSession(Astro, id);
+if ('redirect' in auth) return Astro.redirect(auth.redirect);
+const { session } = auth;
+if (!botToken || !apiUrl || !apiKey) return Astro.redirect('/dash/manage?error=server_not_configured');
+
+const apiHeaders = { apikey: apiKey, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
+const tab = Astro.url.searchParams.get('tab') === 'notify' ? 'notify' : 'hardest';
+const snowflake = (value: FormDataEntryValue | null) => (/^\d{15,25}$/.test(String(value ?? '').trim()) ? String(value).trim() : null);
+
+let saved = false;
+let noticeMsg: string | null = null;
+let errorMsg: string | null = null;
+let tableMissing = false;
+
+function buildHardestTopV2(entries: any[], guildName: string, guildIcon: string | null) {
+  const byDiff = (diff: string) => {
+    const map = new Map<number, any>();
+    for (const e of entries) {
+      if (e.difficulty !== diff) continue;
+      const cur = map.get(e.level_id);
+      const u = { user_id: e.user_id, gd_username: e.gd_username, progress_url: e.progress_url, screenshot_url: e.screenshot_url };
+      if (!cur) map.set(e.level_id, { ...e, users: [u] });
+      else cur.users.push(u);
+    }
+    return [...map.values()].sort((a, b) => {
+      if (a.aredl_rank != null && b.aredl_rank != null) return a.aredl_rank - b.aredl_rank;
+      if (a.aredl_rank != null) return -1;
+      if (b.aredl_rank != null) return 1;
+      return (b.submitted_at ?? 0) - (a.submitted_at ?? 0);
+    });
+  };
+  const extremes = byDiff('Extreme Demon').slice(0, 5);
+  const totalUnique = new Set(entries.map((e) => e.level_id)).size;
+
+  const headerContent = `### <:ExtremeDemon:1577556861593325599> ${guildName.toUpperCase()} — HARDEST LIST\nRanking de récords de Geometry Dash del servidor.\nUsa \`/hardest enviar\` para registrar tu nivel o \`/hardest update\` para actualizarlo.`;
+  const inner: any[] = [
+    guildIcon
+      ? { type: 9, accessory: { type: 11, media: { url: guildIcon }, description: null, spoiler: false }, components: [{ type: 10, content: headerContent }] }
+      : { type: 10, content: headerContent },
+    { type: 14, divider: true, spacing: 1 },
+  ];
+
+  if (!extremes.length) {
+    inner.push({
+      type: 10,
+      content: totalUnique > 0
+        ? `Todavía no hay **Extreme Demons** registrados, pero hay **${totalUnique}** récord(s) en otras dificultades.\nPulsa los botones de abajo para explorar cada categoría.`
+        : 'Todavía no hay récords registrados en la Hardest List. ¡Sé el primero con `/hardest enviar`!',
+    });
+  } else {
+    extremes.forEach((entry, i) => {
+      const medal = i === 0 ? '<:top1:1577556840382726184>' : i === 1 ? '<:top2_10:1577556843939627099>' : i === 2 ? '<:top11_50:1577556833139429397>' : `**#${i + 1}**`;
+      const mentions = entry.users.map((u: any) => `<@${u.user_id}>${u.gd_username ? ` \`${u.gd_username}\`` : ''}`).join(' | ');
+      const links = entry.users.map((u: any) => [u.progress_url ? `[Video](<${u.progress_url}>)` : '', u.screenshot_url ? `[Captura](<${u.screenshot_url}>)` : ''].filter(Boolean).join(' · ') || 'Sin prueba').join(' | ');
+      const aredl = `\n<:ExtremeDemon:1577556861593325599> [${entry.aredl_rank != null ? `#${entry.aredl_rank} en AREDL` : 'Ver en AREDL'}](<https://aredl.net/list/${entry.level_id}>)`;
+      inner.push({
+        type: 10,
+        content: `${medal} — ${mentions}\n**__${entry.level_name}__** por ${entry.level_author} · ${links}${aredl}\n**Level ID:** \`${entry.level_id}\``,
+      });
+      if (i < extremes.length - 1) inner.push({ type: 14, divider: true, spacing: 1 });
+    });
+  }
+
+  inner.push({ type: 14, divider: true, spacing: 1 });
+  inner.push({ type: 10, content: '-# Explora cada dificultad con los botones de abajo:' });
+  inner.push({
+    type: 1,
+    components: [
+      { type: 2, style: 2, emoji: { name: 'ExtremeDemon', id: '1577556861593325599' }, label: String(byDiff('Extreme Demon').length), custom_id: 'hardest_diff:extreme:0' },
+      { type: 2, style: 2, emoji: { name: 'demoninsane', id: '1577707630963855490' }, label: String(byDiff('Insane Demon').length), custom_id: 'hardest_diff:insane:0' },
+      { type: 2, style: 2, emoji: { name: 'demonhard', id: '1577707629155979264' }, label: String(byDiff('Hard Demon').length), custom_id: 'hardest_diff:hard:0' },
+      { type: 2, style: 2, emoji: { name: 'demonmedium', id: '1577707627390304317' }, label: String(byDiff('Medium Demon').length), custom_id: 'hardest_diff:medium:0' },
+      { type: 2, style: 2, emoji: { name: 'demoneasy', id: '1577707625335226480' }, label: String(byDiff('Easy Demon').length), custom_id: 'hardest_diff:easy:0' },
+    ],
+  });
+
+  return {
+    components: [{ type: 17, accent_color: null, spoiler: false, components: inner }],
+    flags: 32768,
+    allowed_mentions: { parse: [] },
+  };
+}
+
+async function publishOrRefreshTop(
+  topChannelId: string,
+  topMessageId: string | null,
+  entries: any[],
+  guildName: string,
+  guildIcon: string | null,
+  forceNew = false,
+): Promise<{ ok: boolean; messageId: string | null }> {
+  const payload = buildHardestTopV2(entries, guildName, guildIcon);
+  const headers = { Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' };
+  if (!forceNew && topMessageId) {
+    const patchRes = await fetch(`https://discord.com/api/v10/channels/${topChannelId}/messages/${topMessageId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    if (patchRes?.ok) return { ok: true, messageId: topMessageId };
+  }
+  const postRes = await fetch(`https://discord.com/api/v10/channels/${topChannelId}/messages`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+  if (!postRes?.ok) return { ok: false, messageId: topMessageId };
+  const data = await postRes.json().catch(() => null);
+  return { ok: true, messageId: data?.id ? String(data.id) : topMessageId };
+}
+
+async function readHardestRow() {
+  const res = await fetch(`${apiUrl}/rest/v1/gd_hardest_config?guild_id=eq.${encodeURIComponent(id)}&select=*`, { headers: apiHeaders });
+  if (!res.ok) return { ok: false, row: null as any };
+  const rows = await res.json().catch(() => []);
+  return { ok: true, row: Array.isArray(rows) ? (rows[0] ?? null) : null };
+}
+
+async function writeHardestRow(payload: Record<string, unknown>) {
+  return fetch(`${apiUrl}/rest/v1/gd_hardest_config?on_conflict=guild_id`, {
+    method: 'POST',
+    headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify({ ...payload, guild_id: id, updated_at: new Date().toISOString() }),
+  });
+}
+
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const actions = form.getAll('action').map(String);
+  const action = actions.includes('publish_top') ? 'publish_top' : (actions[0] ?? '');
+
+  if (
+    action === 'save_hardest'
+    || action === 'delete_entry'
+    || action === 'reset_entries'
+    || action === 'approve_pending'
+    || action === 'reject_pending'
+    || action === 'add_entry'
+    || action === 'publish_top'
+  ) {
+    const cur = await readHardestRow();
+    const prev = cur.row ?? {};
+    let entries: any[] = Array.isArray(prev.entries) ? [...prev.entries] : [];
+    const pending: Record<string, any> = prev.pending && typeof prev.pending === 'object' ? { ...prev.pending } : {};
+    let channelId: string | null = prev.channel_id ?? null;
+    let logChannelId: string | null = prev.log_channel_id ?? null;
+    let topChannelId: string | null = prev.top_channel_id ?? null;
+    let topMessageId: string | null = prev.top_message_id ?? null;
+
+    if (action === 'save_hardest') {
+      channelId = snowflake(form.get('channel_id'));
+      logChannelId = snowflake(form.get('log_channel_id'));
+      const nextTopCh = snowflake(form.get('top_channel_id'));
+      if (nextTopCh !== topChannelId) {
+        topChannelId = nextTopCh;
+        topMessageId = null;
+      }
+      for (const [k, v] of form.entries()) {
+        if (k.startsWith('rank_')) {
+          const entryId = k.slice(5);
+          const raw = String(v ?? '').trim();
+          const parsed = raw ? Math.max(1, Math.min(100000, Math.floor(Number(raw)) || 0)) || null : null;
+          const target = entries.find((e) => String(e.id) === entryId);
+          if (target) target.aredl_rank = parsed;
+        }
+      }
+    } else if (action === 'publish_top') {
+      const targetCh = snowflake(form.get('top_channel_id')) ?? topChannelId;
+      if (!targetCh) {
+        errorMsg = 'Selecciona primero un canal para el Top Hardest List.';
+      } else {
+        const gInfo = await getGuildInfo(id, botToken);
+        const changedCh = targetCh !== topChannelId;
+        const pub = await publishOrRefreshTop(targetCh, changedCh ? null : topMessageId, entries, gInfo?.name || 'Servidor', gInfo?.icon || null, changedCh);
+        if (pub.ok && pub.messageId) {
+          topChannelId = targetCh;
+          topMessageId = pub.messageId;
+          noticeMsg = 'Mensaje del Top Hardest List publicado y actualizado en Discord.';
+        } else {
+          errorMsg = 'No pude publicar el mensaje en ese canal. Revisa que Petto tenga permiso de enviar mensajes ahí.';
+        }
+      }
+    } else if (action === 'delete_entry') {
+      const entryId = String(form.get('entry_id') ?? '').trim();
+      if (entryId) entries = entries.filter((e) => String(e.id) !== entryId);
+    } else if (action === 'reset_entries') {
+      entries = [];
+    } else if (action === 'approve_pending') {
+      const pid = String(form.get('pending_id') ?? '').trim();
+      const item = pid ? pending[pid] : null;
+      if (item) {
+        delete pending[pid];
+        if (item.isUpdate) entries = entries.filter((e) => String(e.user_id) !== String(item.user_id));
+        const { isUpdate: _u, ...clean } = item;
+        entries.push(clean);
+      }
+    } else if (action === 'reject_pending') {
+      const pid = String(form.get('pending_id') ?? '').trim();
+      if (pid && pending[pid]) delete pending[pid];
+    } else if (action === 'add_entry') {
+      const levelId = Math.floor(Number(form.get('new_level_id'))) || 0;
+      const levelName = String(form.get('new_level_name') ?? '').trim().slice(0, 80);
+      const levelAuthor = String(form.get('new_level_author') ?? '').trim().slice(0, 50) || 'Unknown';
+      const gdUsername = String(form.get('new_gd_username') ?? '').trim().slice(0, 50);
+      const userId = snowflake(form.get('new_user_id')) ?? session.userId;
+      const diffRaw = String(form.get('new_difficulty') ?? 'Extreme Demon');
+      const allowedDiffs = new Set(['Extreme Demon', 'Insane Demon', 'Hard Demon', 'Medium Demon', 'Easy Demon']);
+      const difficulty = allowedDiffs.has(diffRaw) ? diffRaw : 'Extreme Demon';
+      const aredlRaw = String(form.get('new_aredl_rank') ?? '').trim();
+      const aredlRank = aredlRaw ? Math.max(1, Math.min(100000, Math.floor(Number(aredlRaw)) || 0)) || null : null;
+      const progressUrl = String(form.get('new_progress_url') ?? '').trim().slice(0, 220) || null;
+
+      if (levelId > 0 && levelName && gdUsername) {
+        const entryId = Math.random().toString(16).slice(2, 10);
+        entries.push({
+          id: entryId,
+          level_id: levelId,
+          user_id: userId,
+          gd_username: gdUsername,
+          progress_url: progressUrl,
+          screenshot_url: null,
+          level_name: levelName,
+          level_author: levelAuthor,
+          difficulty,
+          stars: 10,
+          coins: 0,
+          verifiedCoins: false,
+          epic: false,
+          legendary: false,
+          mythic: false,
+          featured: true,
+          downloads: 0,
+          likes: 0,
+          length: 'Long',
+          aredl_rank: aredlRank,
+          submitted_at: Date.now(),
+        });
+      } else {
+        errorMsg = 'Completa al menos ID del nivel, nombre del nivel y usuario de Geometry Dash.';
+      }
+    }
+
+    if (!errorMsg) {
+      const res = await writeHardestRow({
+        channel_id: channelId,
+        log_channel_id: logChannelId,
+        top_channel_id: topChannelId,
+        top_message_id: topMessageId,
+        entries,
+        pending,
+      });
+      saved = res.ok;
+      if (res.ok && action !== 'publish_top' && topChannelId && topMessageId) {
+        const gInfo = await getGuildInfo(id, botToken);
+        await publishOrRefreshTop(topChannelId, topMessageId, entries, gInfo?.name || 'Servidor', gInfo?.icon || null, false).catch(() => {});
+      }
+      if (!res.ok) {
+        tableMissing = true;
+        errorMsg = 'No se pudieron guardar los cambios en la base de datos.';
+      }
+    }
+  } else if (action === 'save_notify') {
+    const pickAlert = (prefix: string) => {
+      const enabled = form.get(`${prefix}_enabled`) === 'on';
+      return {
+        ch: enabled ? snowflake(form.get(`${prefix}_channel_id`)) : null,
+        role: enabled ? snowflake(form.get(`${prefix}_role_id`)) : null,
+      };
+    };
+    const rated = pickAlert('rated');
+    const daily = pickAlert('daily');
+    const weekly = pickAlert('weekly');
+    const event = pickAlert('event');
+
+    const res = await fetch(`${apiUrl}/rest/v1/gd_notify_config?on_conflict=guild_id`, {
+      method: 'POST',
+      headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        guild_id: id,
+        rated_channel_id: rated.ch,
+        rated_role_id: rated.role,
+        daily_channel_id: daily.ch,
+        daily_role_id: daily.role,
+        weekly_channel_id: weekly.ch,
+        weekly_role_id: weekly.role,
+        event_channel_id: event.ch,
+        event_role_id: event.role,
+        show_banner: form.get('show_banner') === 'on',
+        show_description: form.get('show_description') === 'on',
+        show_buttons: form.get('show_buttons') === 'on',
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    saved = res.ok;
+    if (!res.ok) {
+      tableMissing = true;
+      errorMsg = 'No se pudieron guardar las alertas en la base de datos.';
+    }
+  }
+}
+
+const [guildInfo, hardestRes, notifyRes, channelsRes, rolesRes] = await Promise.all([
+  getGuildInfo(id, botToken),
+  fetch(`${apiUrl}/rest/v1/gd_hardest_config?guild_id=eq.${encodeURIComponent(id)}&select=*`, { headers: apiHeaders }),
+  fetch(`${apiUrl}/rest/v1/gd_notify_config?guild_id=eq.${encodeURIComponent(id)}&select=*`, { headers: apiHeaders }),
+  getGuildList(Astro, id, botToken, 'channels'),
+  getGuildList(Astro, id, botToken, 'roles'),
+]);
+if (!guildInfo) return Astro.redirect('/dash/manage?error=bot_not_in_guild');
+
+const ready = hardestRes.ok && notifyRes.ok && !tableMissing;
+const hRow = hardestRes.ok ? ((await hardestRes.json().catch(() => []))[0] ?? {}) : {};
+const nRow = notifyRes.ok ? ((await notifyRes.json().catch(() => []))[0] ?? {}) : {};
+
+const hardest = {
+  channelId: typeof hRow.channel_id === 'string' ? hRow.channel_id : null,
+  logChannelId: typeof hRow.log_channel_id === 'string' ? hRow.log_channel_id : null,
+  topChannelId: typeof hRow.top_channel_id === 'string' ? hRow.top_channel_id : null,
+  topMessageId: typeof hRow.top_message_id === 'string' ? hRow.top_message_id : null,
+  entries: (Array.isArray(hRow.entries) ? hRow.entries : []) as any[],
+  pending: (hRow.pending && typeof hRow.pending === 'object' ? Object.values(hRow.pending) : []) as any[],
+};
+
+const notify = {
+  ratedChannelId: typeof nRow.rated_channel_id === 'string' ? nRow.rated_channel_id : null,
+  ratedRoleId: typeof nRow.rated_role_id === 'string' ? nRow.rated_role_id : null,
+  dailyChannelId: typeof nRow.daily_channel_id === 'string' ? nRow.daily_channel_id : null,
+  dailyRoleId: typeof nRow.daily_role_id === 'string' ? nRow.daily_role_id : null,
+  weeklyChannelId: typeof nRow.weekly_channel_id === 'string' ? nRow.weekly_channel_id : null,
+  weeklyRoleId: typeof nRow.weekly_role_id === 'string' ? nRow.weekly_role_id : null,
+  eventChannelId: typeof nRow.event_channel_id === 'string' ? nRow.event_channel_id : null,
+  eventRoleId: typeof nRow.event_role_id === 'string' ? nRow.event_role_id : null,
+  showBanner: nRow.show_banner !== false,
+  showDescription: Boolean(nRow.show_description),
+  showButtons: Boolean(nRow.show_buttons),
+};
+
+const rawChannels = channelsRes.ok ? await channelsRes.json().catch(() => []) : [];
+const rawRoles = rolesRes.ok ? await rolesRes.json().catch(() => []) : [];
+const channels = (Array.isArray(rawChannels) ? rawChannels : [])
+  .filter((c: any) => c && (c.type === 0 || c.type === 5))
+  .sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0))
+  .map((c: any) => ({ id: String(c.id), name: String(c.name) }));
+const roles = (Array.isArray(rawRoles) ? rawRoles : [])
+  .filter((r: any) => r && r.name !== '@everyone' && r.id !== id && !r.managed)
+  .sort((a: any, b: any) => (b.position ?? 0) - (a.position ?? 0))
+  .map((r: any) => ({ id: String(r.id), name: String(r.name) }));
+---
+<DashGeometryDash
+  user={session}
+  guildId={id}
+  guildName={guildInfo.name}
+  guildIcon={guildInfo.icon ?? '/assets/mascot-icon.webp'}
+  tab={tab}
+  hardest={hardest}
+  notify={notify}
+  channels={channels}
+  roles={roles}
+  ready={ready}
+  saved={saved}
+  noticeMsg={noticeMsg}
+  errorMsg={errorMsg}
+/>

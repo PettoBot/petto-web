@@ -30,6 +30,7 @@ const GrowField = forwardRef<HTMLTextAreaElement, Props>(function GrowField({ va
       el.style.height = `${el.scrollHeight + 2}px`;
     };
     fit();
+    el.dispatchEvent(new CustomEvent('dgl:rich-sync'));
     if (typeof ResizeObserver === 'undefined') return;
     let lastW = el.offsetWidth;
     const ro = new ResizeObserver(() => {

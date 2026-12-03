@@ -4,6 +4,7 @@
 // the form, its banner or the icon of the server, and its color), the same as the appeal site does with its own tags.
 import { callPettoWebForm } from './pettoBotApi';
 import { PUBLIC_ID, formIdPath, linkEmbed, pageLook, type LinkEmbed, type PageLook } from './forms';
+import { FORM_BRAND_THEMES, hexToInt, loadFormBrand } from './formBrand';
 import { getDashLang } from '../i18n/dash';
 
 export type FormLang = 'en' | 'es' | 'pt-BR';
@@ -53,7 +54,25 @@ export async function loadFormLook(context: any, id: string, lang: FormLang, bud
   const now = Date.now();
   let entry = kept.get(key);
   if (!entry || now - entry.at > KEEP_MS) {
-    const value = callPettoWebForm(context, id, '', 'look', {}, lang).then((r) => ({ status: r.ok ? 200 : r.status, look: r.ok ? shapeLook(r.data) : null }));
+    const value = callPettoWebForm(context, id, '', 'look', {}, lang).then(async (r) => {
+      const look = r.ok ? shapeLook(r.data) : null;
+      if (look && look.server.id) {
+        const brand = await loadFormBrand(context, look.server.id);
+        const brandAccent = hexToInt(brand.accent || FORM_BRAND_THEMES[brand.theme]?.accent || '');
+        const brandEmbedColor = hexToInt(brand.embed_color);
+        if (brand.name) look.server.name = brand.name;
+        if (brand.icon_url) look.server.icon = brand.icon_url;
+        if (look.color == null && brandAccent != null) look.color = brandAccent;
+        if (!look.page.banner && brand.banner_url) look.page.banner = brand.banner_url;
+        if (look.page.background === 'default' && brand.background !== 'default') look.page.background = brand.background;
+        if (!look.embed.title && brand.embed_title) look.embed.title = brand.embed_title;
+        if (!look.embed.description && brand.embed_description) look.embed.description = brand.embed_description;
+        if (!look.embed.image && brand.embed_image) look.embed.image = brand.embed_image;
+        if (look.embed.color == null && brandEmbedColor != null) look.embed.color = brandEmbedColor;
+        if (!look.embed.thumbnail && brand.embed_thumbnail) look.embed.thumbnail = true;
+      }
+      return { status: r.ok ? 200 : r.status, look };
+    });
     entry = { at: now, value };
     kept.set(key, entry);
     // A failed answer of the bot (not a 404) is not kept: the next visitor asks again.

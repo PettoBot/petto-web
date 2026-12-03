@@ -3,7 +3,8 @@ import { t } from './t';
 
 interface Props {
   value: number | null;
-  onChange: (value: number) => void;
+  onChange: (value: number | null) => void;
+  allowNone?: boolean;
 }
 
 interface Hsv { h: number; s: number; v: number; }
@@ -57,7 +58,7 @@ function valueToHex(value: number | null) {
   return value == null ? DEFAULT_HEX : `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
 }
 
-export default function EmbedColorPicker({ value, onChange }: Props) {
+export default function EmbedColorPicker({ value, onChange, allowNone = false }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const svRef = useRef<HTMLCanvasElement>(null);
   const hueRef = useRef<HTMLCanvasElement>(null);
@@ -156,12 +157,13 @@ export default function EmbedColorPicker({ value, onChange }: Props) {
   }
 
   const rgb = hexToRgb(hex) ?? { r: 131, g: 153, b: 255 };
+  const isNone = allowNone && value == null;
 
   return (
     <div className="ebr-color-picker" ref={rootRef}>
       <button type="button" className="ebr-color-trigger" onClick={() => setOpen((current) => !current)} aria-expanded={open}>
-        <span className="ebr-color-swatch" style={{ backgroundColor: hex }} />
-        <span>{hex}</span>
+        <span className={`ebr-color-swatch${isNone ? ' is-none' : ''}`} style={isNone ? undefined : { backgroundColor: hex }} />
+        <span>{isNone ? t('No color') : hex}</span>
       </button>
       {open && (
         <div className="ebr-color-panel" onMouseDown={(event) => event.stopPropagation()}>
@@ -174,13 +176,16 @@ export default function EmbedColorPicker({ value, onChange }: Props) {
             <span className="ebr-color-hue-thumb" style={{ left: `${(hsv.h / 360) * 100}%` }} />
           </div>
           <div className="ebr-color-fields">
-            <label><span>{t('Hex')}</span><input value={hex} maxLength={7} onChange={(event) => { const raw = event.target.value.toUpperCase(); setHex(raw); if (/^#[0-9A-F]{6}$/.test(raw)) commit(raw); }} onBlur={() => setHex(hexToRgb(hex) ? hex.toUpperCase() : valueToHex(value))} /></label>
+            <label><span>{t('Hex')}</span><input value={isNone ? '' : hex} placeholder={isNone ? t('No color') : '#8399FF'} maxLength={7} onChange={(event) => { const raw = event.target.value.toUpperCase(); setHex(raw); if (/^#[0-9A-F]{6}$/.test(raw)) commit(raw); }} onBlur={() => setHex(hexToRgb(hex) ? hex.toUpperCase() : valueToHex(value))} /></label>
             <label><span>R</span><input type="number" min="0" max="255" value={Math.round(rgb.r)} onChange={(event) => updateRgb('r', event.target.value)} /></label>
             <label><span>G</span><input type="number" min="0" max="255" value={Math.round(rgb.g)} onChange={(event) => updateRgb('g', event.target.value)} /></label>
             <label><span>B</span><input type="number" min="0" max="255" value={Math.round(rgb.b)} onChange={(event) => updateRgb('b', event.target.value)} /></label>
           </div>
           <div className="ebr-color-presets">{PRESETS.map((preset) => <button key={preset} type="button" style={{ backgroundColor: preset }} aria-label={preset} onClick={() => commit(preset)} />)}</div>
-          <button type="button" className="ebr-color-reset" onClick={() => commit(DEFAULT_HEX)}>{t('Reset')}</button>
+          <div className="ebr-color-actions">
+            {allowNone && <button type="button" className="ebr-color-none" onClick={() => { onChange(null); setOpen(false); }}>{t('No color')}</button>}
+            <button type="button" className="ebr-color-reset" onClick={() => commit(DEFAULT_HEX)}>{t('Reset')}</button>
+          </div>
         </div>
       )}
     </div>

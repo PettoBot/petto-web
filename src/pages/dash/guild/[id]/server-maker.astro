@@ -1,0 +1,309 @@
+---
+export const prerender = false;
+import DashServerMaker from '../../../../components/DashServerMaker.astro';
+import { getGuildSession } from '../../../../utils/dashAuth';
+import { getEnv } from '../../../../utils/env';
+import { getGuildInfo } from '../../../../utils/discord';
+import { callPettoHoneypot } from '../../../../utils/pettoBotApi';
+import {
+  discordChannelTypeNum,
+  formatCategoryName,
+  formatChannelName,
+  hexToColorInt,
+  rolePermissionsFor,
+  sanitizeBlueprint,
+  type MakerPettoTag,
+} from '../../../../utils/serverMaker';
+import { getDashLang, makeT } from '../../../../i18n/dash';
+
+const dashLang = getDashLang(Astro);
+const dt = makeT(dashLang);
+
+const { id } = Astro.params as { id: string };
+const botToken = getEnv(Astro, 'DISCORD_TOKEN');
+const apiUrl = getEnv(Astro, 'PETTO_BOT_API_URL');
+const apiKey = getEnv(Astro, 'PETTO_BOT_API_SECRET');
+
+const auth = await getGuildSession(Astro, id);
+if ('redirect' in auth) return Astro.redirect(auth.redirect);
+const { session } = auth;
+
+if (!botToken) return Astro.redirect('/dash/manage?error=server_not_configured');
+
+const guildInfo = await getGuildInfo(id, botToken);
+if (!guildInfo) return Astro.redirect('/dash/manage?error=bot_not_in_guild');
+
+const discordHeaders = {
+  Authorization: `Bot ${botToken}`,
+  'Content-Type': 'application/json',
+};
+
+async function discordApi(path: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; data: any }> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const res = await fetch(`https://discord.com/api/v10${path}`, {
+      ...init,
+      headers: { ...discordHeaders, ...(init.headers as Record<string, string> | undefined) },
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => null);
+    if (!res) return { ok: false, status: 0, data: null };
+    if (res.status === 429) {
+      const body = await res.json().catch(() => ({}));
+      const waitMs = Math.min(3_500, Math.ceil(Number(body?.retry_after ?? 1) * 1000) + 150);
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+    const data = res.status === 204 ? null : await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  }
+  return { ok: false, status: 429, data: null };
+}
+
+interface BuildResult {
+  ok: boolean;
+  error?: string;
+  rolesCreated: number;
+  rolesSkipped: number;
+  categoriesCreated: number;
+  channelsCreated: number;
+  channelsDeleted: number;
+  autoConnected: string[];
+  warnings: string[];
+}
+
+let buildResult: BuildResult | null = null;
+
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const rawJson = String(form.get('blueprint') ?? '');
+  const confirmReplace = String(form.get('confirm_replace') ?? '') === 'yes';
+
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(rawJson); } catch { parsed = null; }
+  const blueprint = sanitizeBlueprint(parsed);
+
+  if (!blueprint) {
+    buildResult = {
+      ok: false,
+      error: dt('Invalid server blueprint. Add at least one role or category.'),
+      rolesCreated: 0, rolesSkipped: 0, categoriesCreated: 0, channelsCreated: 0, channelsDeleted: 0,
+      autoConnected: [], warnings: [],
+    };
+  } else if (blueprint.mode === 'replace' && !confirmReplace) {
+    buildResult = {
+      ok: false,
+      error: dt('Please confirm channel replacement before building in Replace mode.'),
+      rolesCreated: 0, rolesSkipped: 0, categoriesCreated: 0, channelsCreated: 0, channelsDeleted: 0,
+      autoConnected: [], warnings: [],
+    };
+  } else {
+    const result: BuildResult = {
+      ok: true,
+      rolesCreated: 0,
+      rolesSkipped: 0,
+      categoriesCreated: 0,
+      channelsCreated: 0,
+      channelsDeleted: 0,
+      autoConnected: [],
+      warnings: [],
+    };
+
+    // Fetch existing roles & channels first
+    const [rolesRes, chansRes] = await Promise.all([
+      discordApi(`/guilds/${id}/roles`),
+      discordApi(`/guilds/${id}/channels`),
+    ]);
+
+    if (!rolesRes.ok && rolesRes.status === 403) {
+      result.ok = false;
+      result.error = dt('Petto needs Manage Channels and Manage Roles permissions to build this server.');
+      buildResult = result;
+    } else {
+      const existingRoles: Array<{ id: string; name: string }> = Array.isArray(rolesRes.data) ? rolesRes.data : [];
+      const existingChans: Array<{ id: string; name: string; type: number }> = Array.isArray(chansRes.data) ? chansRes.data : [];
+
+      // Optional Replace mode: clear existing channels first
+      if (blueprint.mode === 'replace' && existingChans.length) {
+        for (const ch of existingChans.slice(0, 60)) {
+          const del = await discordApi(`/channels/${ch.id}`, { method: 'DELETE' });
+          if (del.ok) result.channelsDeleted += 1;
+        }
+      }
+
+      // 1. Create roles (in reverse order so higher roles appear on top)
+      const roleByName = new Map(existingRoles.map((r) => [r.name.toLowerCase(), r.id]));
+      const staffRoleIds: string[] = [];
+
+      for (const role of [...blueprint.roles].reverse()) {
+        const existingId = roleByName.get(role.name.toLowerCase());
+        if (existingId) {
+          result.rolesSkipped += 1;
+          if (role.level === 'admin' || role.level === 'mod') staffRoleIds.push(existingId);
+          continue;
+        }
+        const created = await discordApi(`/guilds/${id}/roles`, {
+          method: 'POST',
+          body: JSON.stringify({
+            name: role.name,
+            color: hexToColorInt(role.color),
+            hoist: Boolean(role.hoist),
+            mentionable: Boolean(role.mentionable),
+            permissions: rolePermissionsFor(role.level),
+          }),
+        });
+        if (created.ok && created.data?.id) {
+          result.rolesCreated += 1;
+          roleByName.set(role.name.toLowerCase(), String(created.data.id));
+          if (role.level === 'admin' || role.level === 'mod') staffRoleIds.push(String(created.data.id));
+        } else if (created.status === 403) {
+          result.warnings.push(dt('Missing Manage Roles permission to create "{name}".', { name: role.name }));
+        }
+      }
+
+      const staffOverwrites = () => [
+        { id, type: 0, deny: '1024', allow: '0' }, // Deny VIEW_CHANNEL for @everyone
+        ...staffRoleIds.slice(0, 6).map((rid) => ({ id: rid, type: 0, allow: '1024', deny: '0' })),
+      ];
+
+      // 2. Create categories and their channels
+      const taggedChannels = new Map<MakerPettoTag, string>();
+
+      for (const cat of blueprint.categories) {
+        const catBody: Record<string, unknown> = {
+          name: formatCategoryName(cat.name, cat.emoji, blueprint.style),
+          type: 4,
+        };
+        if (cat.staffOnly) catBody.permission_overwrites = staffOverwrites();
+
+        const createdCat = await discordApi(`/guilds/${id}/channels`, {
+          method: 'POST',
+          body: JSON.stringify(catBody),
+        });
+
+        let parentId: string | null = null;
+        if (createdCat.ok && createdCat.data?.id) {
+          parentId = String(createdCat.data.id);
+          result.categoriesCreated += 1;
+        } else if (createdCat.status === 403) {
+          result.warnings.push(dt('Missing Manage Channels permission to create category "{name}".', { name: cat.name }));
+          continue;
+        }
+
+        const total = cat.channels.length;
+        for (let idx = 0; idx < total; idx += 1) {
+          const ch = cat.channels[idx];
+          const formattedName = formatChannelName(ch.name, ch.type, ch.emoji, blueprint.style, idx, total);
+          const chType = discordChannelTypeNum(ch.type);
+          const chBody: Record<string, unknown> = {
+            name: formattedName,
+            type: chType,
+            ...(parentId ? { parent_id: parentId } : {}),
+            ...(ch.topic && chType !== 2 ? { topic: ch.topic } : {}),
+            ...(ch.private || cat.staffOnly ? { permission_overwrites: staffOverwrites() } : {}),
+          };
+
+          let createdCh = await discordApi(`/guilds/${id}/channels`, {
+            method: 'POST',
+            body: JSON.stringify(chBody),
+          });
+
+          // If Announcement (5) or Forum (15) failed because server doesn't have Community enabled, fall back to Text (0)
+          if (!createdCh.ok && createdCh.status === 400 && (chType === 5 || chType === 15)) {
+            createdCh = await discordApi(`/guilds/${id}/channels`, {
+              method: 'POST',
+              body: JSON.stringify({ ...chBody, type: 0 }),
+            });
+          }
+
+          if (createdCh.ok && createdCh.data?.id) {
+            result.channelsCreated += 1;
+            const chId = String(createdCh.data.id);
+            if (ch.pettoTag && !taggedChannels.has(ch.pettoTag)) {
+              taggedChannels.set(ch.pettoTag, chId);
+            }
+          }
+        }
+      }
+
+      // 3. Auto-connect Petto modules to the newly created channels
+      if (apiUrl && apiKey) {
+        const dbHeaders = {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates',
+        };
+
+        const welcomeId = taggedChannels.get('welcome');
+        if (blueprint.autoConnect.welcome && welcomeId) {
+          const wRes = await fetch(`${apiUrl}/rest/v1/member_events_config?on_conflict=guild_id`, {
+            method: 'POST',
+            headers: dbHeaders,
+            body: JSON.stringify({ guild_id: id, welcome_channel_id: welcomeId, updated_at: new Date().toISOString() }),
+            signal: AbortSignal.timeout(4_000),
+          }).catch(() => null);
+          if (wRes?.ok) result.autoConnected.push(dt('Welcome channel'));
+        }
+
+        const logsId = taggedChannels.get('logs');
+        if (blueprint.autoConnect.logging && logsId) {
+          const lRes = await fetch(`${apiUrl}/rest/v1/log_entries?on_conflict=guild_id,channel_id,event`, {
+            method: 'POST',
+            headers: dbHeaders,
+            body: JSON.stringify([
+              { guild_id: id, event: 'sanctions', channel_id: logsId },
+              { guild_id: id, event: 'server', channel_id: logsId },
+            ]),
+            signal: AbortSignal.timeout(4_000),
+          }).catch(() => null);
+          if (lRes?.ok) result.autoConnected.push(dt('Moderation & Server logs'));
+        }
+
+        const honeypotId = taggedChannels.get('honeypot');
+        if (blueprint.autoConnect.honeypot && honeypotId) {
+          const hp = await callPettoHoneypot(Astro, id, session.userId, 'add', {
+            channel_id: honeypotId,
+            action: 'ban',
+            delete_message: true,
+          }, dashLang).catch(() => ({ ok: false }));
+          if (hp.ok) result.autoConnected.push(dt('Honeypot bait channel'));
+        }
+      }
+
+      const rulesId = taggedChannels.get('rules');
+      if (blueprint.autoConnect.rulesMessage && rulesId) {
+        const msg = await discordApi(`/channels/${rulesId}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({
+            embeds: [{
+              title: `📜 ${guildInfo.name} — ${dt('Server Rules')}`,
+              description: [
+                `1. **${dt('Be respectful')}** — ${dt('Treat everyone with kindness. No harassment, hate speech or discrimination.')}`,
+                `2. **${dt('No spam or self-promotion')}** — ${dt('Keep chats clean and avoid unsolicited links or invites.')}`,
+                `3. **${dt('Follow Discord Terms of Service')}** — ${dt('All official Discord Community Guidelines apply here.')}`,
+                `4. **${dt('Use the right channels')}** — ${dt('Keep conversations relevant to each channel topic.')}`,
+                `5. **${dt('Listen to Staff')}** — ${dt('Moderators have the final word to keep the community safe.')}`,
+              ].join('\n\n'),
+              color: 0x8b5cf6,
+              footer: { text: `Built with Petto Server Maker` },
+            }],
+          }),
+        });
+        if (msg.ok) result.autoConnected.push(dt('Starter rules embed'));
+      }
+
+      if (result.rolesCreated === 0 && result.categoriesCreated === 0 && result.channelsCreated === 0) {
+        result.ok = false;
+        result.error = result.warnings[0] ?? dt('Could not create channels or roles. Check Petto’s permissions in Discord.');
+      }
+      buildResult = result;
+    }
+  }
+}
+---
+<DashServerMaker
+  user={session}
+  guildId={id}
+  guildName={guildInfo.name}
+  guildIcon={guildInfo.icon ?? '/assets/mascot-icon.webp'}
+  buildResult={buildResult}
+/>

@@ -68,10 +68,17 @@ function inline(html: string, ctx: PreviewContext): string {
   const samples = { ...tokenValues({ userId: sampleContext.userId, userName: ctx.userName, serverName: ctx.serverName, memberCount: sampleContext.memberCount }), ...(ctx.samples ?? {}) };
   let out = html;
   out = out.replace(/`([^`\n]+)`/g, (_m, code) => `<code class="dp-code">${code}</code>`);
+  const resolveMention = (kind: 'user' | 'role' | 'channel', id: string) => {
+    if (typeof window !== 'undefined') {
+      const found = (window as any).__dglLookup?.resolve?.(kind, id);
+      if (found) return escapeHtml(String(found));
+    }
+    return kind === 'channel' ? 'channel' : kind === 'role' ? 'role' : 'user';
+  };
   // A silent mention (`!@everyone`, `!@Role`, `!<@&id>`, `!{user.mention}`) is drawn as the normal pill, without the `!`; `\!@everyone` shows the text.
   out = silentMentions(out, {
     pill: (label) => `<span class="dp-mention">${label}</span>`,
-    id: (kind) => (kind === 'channel' ? 'channel' : kind === 'role' ? 'role' : 'user'),
+    id: (kind, id) => resolveMention(kind, id),
     variable: (token) => { const sample = findSample(samples, token); return sample?.mention ? `<span class="dp-mention">${sample.text}</span>` : null; },
   });
   out = out.replace(/\{\s*([a-zA-Z0-9_.:|-]+)\s*\}/g, (m, token) => {
@@ -84,9 +91,9 @@ function inline(html: string, ctx: PreviewContext): string {
     return sample.mention ? `<span class="dp-mention">${sample.text}</span>` : sample.text;
   });
   out = out.replace(/&lt;a?:(\w+):(\d+)&gt;/g, (m, name, id) => `<img class="dp-emoji" src="https://cdn.discordapp.com/emojis/${id}.${m.startsWith('&lt;a:') ? 'gif' : 'png'}?size=32" alt=":${name}:">`);
-  out = out.replace(/&lt;@!?(\d+)&gt;/g, '<span class="dp-mention">@user</span>');
-  out = out.replace(/&lt;@&amp;(\d+)&gt;/g, '<span class="dp-mention">@role</span>');
-  out = out.replace(/&lt;#(\d+)&gt;/g, '<span class="dp-mention">#channel</span>');
+  out = out.replace(/&lt;@!?(\d+)&gt;/g, (_m, id) => `<span class="dp-mention">@${resolveMention('user', id)}</span>`);
+  out = out.replace(/&lt;@&amp;(\d+)&gt;/g, (_m, id) => `<span class="dp-mention">@${resolveMention('role', id)}</span>`);
+  out = out.replace(/&lt;#(\d+)&gt;/g, (_m, id) => `<span class="dp-mention">#${resolveMention('channel', id)}</span>`);
   // </name:id> is a clickable command, shown as the chip Discord draws.
   out = out.replace(/&lt;\/([\w-]+(?: [\w-]+){0,2}):(\d+)&gt;/g, (_m, name) => `<span class="dp-mention">/${name}</span>`);
   out = out.replace(/&lt;t:(\d+)(?::[a-zA-Z])?&gt;/g, '<span class="dp-mention">Today at 12:00 PM</span>');
@@ -99,31 +106,62 @@ function inline(html: string, ctx: PreviewContext): string {
   return restore(out);
 }
 
-/** Block level markdown: code blocks, headings, quotes, then the inline rules. */
+/** Block level markdown: code blocks, headings, subtext, quotes, then the inline rules. */
 export function renderMarkdown(text: string, ctx: PreviewContext = defaultContext): string {
   if (!text) return '';
   const parts: string[] = [];
   const codeBlock = /```([\s\S]*?)```/g;
   let last = 0;
   let match: RegExpExecArray | null;
-  const formatLine = (escaped: string): string => {
+  const formatLine = (escaped: string): { html: string; block: boolean; empty: boolean } => {
+    if (!escaped.length) return { html: '', block: false, empty: true };
     const bullet = escaped.replace(/^(\s*)[-*]\s+(?=\S)/, '$1• ');
     const heading = bullet.match(/^(#{1,3})\s+(.*)$/);
-    if (heading) return `<span class="dp-h${heading[1].length}">${inline(heading[2], ctx)}</span>`;
+    if (heading) return { html: `<span class="dp-h${heading[1].length}">${inline(heading[2], ctx)}</span>`, block: true, empty: false };
     const small = bullet.match(/^-#\s+(.*)$/);
-    if (small) return `<span class="dp-sub">${inline(small[1], ctx)}</span>`;
-    return inline(bullet, ctx);
+    if (small) return { html: `<span class="dp-sub">${inline(small[1], ctx)}</span>`, block: true, empty: false };
+    return { html: inline(bullet, ctx), block: false, empty: false };
   };
-  const lines = (chunk: string) => chunk.split('\n').map((line) => {
-    const escaped = escapeHtml(line);
-    const quote = escaped.match(/^&gt;\s?(.*)$/);
-    if (quote) return `<span class="dp-quote">${formatLine(quote[1])}</span>`;
-    return formatLine(escaped);
-  }).join('<br>');
+  const lines = (chunk: string) => {
+    const rendered = chunk.replace(/\r\n?/g, '\n').split('\n').map((line) => {
+      const escaped = escapeHtml(line);
+      const quote = escaped.match(/^&gt;\s?(.*)$/);
+      if (quote) {
+        const inner = formatLine(quote[1]);
+        return { html: `<span class="dp-quote">${inner.html}</span>`, block: true, empty: false };
+      }
+      return formatLine(escaped);
+    });
+    let out = '';
+    let lastNonEmptyWasBlock = false;
+    for (let i = 0; i < rendered.length; i += 1) {
+      const cur = rendered[i];
+      if (i > 0) {
+        const prev = rendered[i - 1];
+        // Block elements (.dp-h1..3, .dp-sub, .dp-quote) already start and end on their own line,
+        // so a single newline adjacent to a block must not add a phantom blank <br>.
+        // Explicit empty lines (\n\n) still emit spacing accurately.
+        if (cur.empty) {
+          out += '<br>';
+        } else if (prev.empty) {
+          if (!cur.block && !lastNonEmptyWasBlock) out += '<br>';
+        } else if (!prev.block && !cur.block) {
+          out += '<br>';
+        }
+      }
+      out += cur.html;
+      if (!cur.empty) lastNonEmptyWasBlock = cur.block;
+    }
+    return out;
+  };
   while ((match = codeBlock.exec(text))) {
-    if (match.index > last) parts.push(lines(text.slice(last, match.index)));
+    if (match.index > last) {
+      const before = text.slice(last, match.index).replace(/\n$/, '');
+      if (before) parts.push(lines(before));
+    }
     parts.push(`<pre class="dp-codeblock">${escapeHtml(match[1].replace(/^\w*\n/, ''))}</pre>`);
     last = match.index + match[0].length;
+    if (text[last] === '\n') last += 1;
   }
   if (last < text.length) parts.push(lines(text.slice(last)));
   return parts.join('');
@@ -201,7 +239,7 @@ export function renderMessage(message: PreviewMessage, ctx: PreviewContext = def
 
 // ---- Components V2 -------------------------------------------------------------------------------------------------
 
-type V2PreviewNode = { type: number; content?: string; divider?: boolean; spacing?: number; accent_color?: number | null; spoiler?: boolean; media?: { url?: string }; description?: string; items?: { media?: { url?: string }; description?: string }[]; components?: V2PreviewNode[]; accessory?: V2PreviewNode; label?: string; url?: string; style?: number; actions?: unknown[]; emoji?: { name?: string; id?: string; animated?: boolean } };
+type V2PreviewNode = { type: number; content?: string; divider?: boolean; spacing?: number; accent_color?: number | null; spoiler?: boolean; media?: { url?: string }; description?: string; items?: { media?: { url?: string }; description?: string }[]; components?: V2PreviewNode[]; accessory?: V2PreviewNode; label?: string; url?: string; style?: number; actions?: unknown[]; emoji?: { name?: string; id?: string; animated?: boolean }; placeholder?: string; options?: { label?: string; description?: string; emoji?: { name?: string; id?: string; animated?: boolean } }[] };
 
 function previewImage(value: string | undefined, ctx: PreviewContext): string {
   const raw = (value ?? '').trim();
@@ -237,6 +275,11 @@ function renderV2Node(node: V2PreviewNode, ctx: PreviewContext): string {
       return `<div class="dp-v2-section"><div class="dp-v2-section-text">${text}</div>${accessory ? `<img class="dp-v2-thumb" src="${accessory}" alt="" referrerpolicy="no-referrer">` : ''}${button}</div>`;
     }
     case 1: {
+      const select = (node.components ?? []).find((c) => c.type === 3);
+      if (select) {
+        const placeholder = escapeHtml((select.placeholder || '').trim() || tr(ctx, 'Please select an option...'));
+        return `<div class="dp-v2-select"><span>${placeholder}</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></div>`;
+      }
       const buttons = (node.components ?? []).filter((b) => b.type === 2 && (b.label || b.emoji?.name)).map((b) => renderV2Button(b, ctx)).join('');
       return buttons ? `<div class="dp-btn-row">${buttons}</div>` : '';
     }
