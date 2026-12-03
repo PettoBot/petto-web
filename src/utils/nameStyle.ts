@@ -46,8 +46,11 @@ export const NAME_EFFECTS = [
   { id: 4, label: 'Toon', colors: 1 },
   { id: 5, label: 'Pop', colors: 1 },
   { id: 6, label: 'Glow', colors: 1 },
+  { id: 7, label: 'Prism', colors: 5 },
+  { id: 8, label: 'Gummy', colors: 4 },
 ] as const;
 
+export const DEFAULT_STYLE_COLORS = [0x8399ff, 0xff91c2, 0x6ee7b7, 0xfbbf24, 0xc084fc] as const;
 export const DEFAULT_NAME_STYLE: NameStyle = { fontId: 11, effectId: 2, colors: [0x8399ff, 0xff91c2] };
 
 export const hexToInt = (hex: string): number | null => (/^#[0-9a-f]{6}$/i.test(hex.trim()) ? parseInt(hex.trim().slice(1), 16) : null);
@@ -71,8 +74,10 @@ export function parseNameStyleForm(form: FormData): { style: NameStyle | null } 
   const effect = NAME_EFFECTS.find((item) => item.id === effectId);
   const font = NAME_FONTS.find((item) => item.id === Number(form.get('name_font') ?? 11));
   if (!effect || !font) return { error: 'name_style_invalid' };
-  const colors = [hexToInt(String(form.get('name_color_1') ?? ''))];
-  if (effect.colors === 2) colors.push(hexToInt(String(form.get('name_color_2') ?? '')));
+  const colors: Array<number | null> = [];
+  for (let i = 1; i <= effect.colors; i++) {
+    colors.push(hexToInt(String(form.get(`name_color_${i}`) ?? '')));
+  }
   if (colors.some((color) => color === null)) return { error: 'name_style_invalid' };
   return { style: { fontId: font.id, effectId: effect.id, colors: colors as number[] } };
 }
@@ -98,13 +103,22 @@ export function nameStyleClearBodies(): Record<string, unknown>[] {
 /** CSS that approximates the effect for the preview. Discord draws the font and the final look itself. */
 export function nameStyleCss(style: NameStyle | null): string {
   if (!style) return '';
-  const [first, second] = style.colors.map(intToHex);
+  const hexes = style.colors.map(intToHex);
+  const [first, second, third, fourth, fifth] = hexes;
   switch (style.effectId) {
     case 2: return `background:linear-gradient(90deg,${first},${second});-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;`;
     case 3: return `color:#fff;text-shadow:0 0 4px ${first},0 0 10px ${first},0 0 18px ${first};`;
     case 4: return `color:${first};-webkit-text-stroke:1px #000;text-shadow:1px 1px 0 #000;`;
     case 5: return `color:${first};text-shadow:2px 2px 0 color-mix(in srgb,${first} 45%,#000);`;
     case 6: return `color:${first};text-shadow:0 0 8px ${first};`;
+    case 7: {
+      const stops = [first, second ?? first, third ?? first, fourth ?? first, fifth ?? first, first].join(',');
+      return `background:linear-gradient(90deg,${stops});background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:cz-prism-shift 4s linear infinite;`;
+    }
+    case 8: {
+      const stops = [first, second ?? first, third ?? first, fourth ?? first].join(',');
+      return `background:linear-gradient(120deg,${stops});background-size:180% 180%;-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;filter:drop-shadow(0 2px 0 color-mix(in srgb,${first} 40%,#000));animation:cz-gummy-bounce 2.4s ease-in-out infinite;`;
+    }
     default: return `color:${first};`;
   }
 }

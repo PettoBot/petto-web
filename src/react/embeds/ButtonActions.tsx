@@ -2,13 +2,20 @@ import { MAX_BUTTON_ACTIONS, emptyAction } from './types';
 import type { ButtonAction } from './types';
 import { t } from './t';
 
-const ACTION_TYPES: [ButtonAction['type'], string][] = [['role', 'Toggle a role'], ['addrole', 'Give a role'], ['removerole', 'Take a role'], ['embed', 'Show a saved embed']];
+export interface TicketCategoryOption { key: string; name: string; emoji?: string | null }
+
+const ACTION_TYPES: [ButtonAction['type'], string][] = [
+  ['role', 'Toggle a role'],
+  ['addrole', 'Give a role'],
+  ['removerole', 'Take a role'],
+  ['embed', 'Show a saved embed'],
+  ['ticket', 'Open a ticket'],
+];
 
 /**
- * The actions of a button, one row each: what it does (toggle, give or take a role, show a saved embed), the role or the embed and, for an
- * embed, where it is shown. Both editors use it (the classic one and the Components V2 one). Without actions the button is a link again.
+ * The actions of a button or select menu option, one row each: toggle, give or take a role, show a saved embed, or open a ticket category.
  */
-export default function ButtonActions({ actions, names, onChange }: { actions: ButtonAction[]; names: string[]; onChange: (actions: ButtonAction[]) => void }) {
+export default function ButtonActions({ actions, names, ticketCategories = [], onChange }: { actions: ButtonAction[]; names: string[]; ticketCategories?: TicketCategoryOption[]; onChange: (actions: ButtonAction[]) => void }) {
   const update = (index: number, patch: Partial<ButtonAction>) => onChange(actions.map((a, i) => (i === index ? { ...a, ...patch } : a)));
   return (
     <div className="ebr-btn-actions">
@@ -17,7 +24,16 @@ export default function ButtonActions({ actions, names, onChange }: { actions: B
           <select value={action.type} onChange={(ev) => update(ai, { type: ev.target.value as ButtonAction['type'], ref: '', mode: ev.target.value === 'embed' ? 'ephemeral' : undefined })} aria-label={t('Action')}>
             {ACTION_TYPES.map(([type, label]) => <option key={type} value={type}>{t(label)}</option>)}
           </select>
-          {action.type === 'embed' ? (
+          {action.type === 'ticket' ? (
+            ticketCategories.length > 0 ? (
+              <select value={action.ref} onChange={(ev) => update(ai, { ref: ev.target.value })} aria-label={t('Ticket category')}>
+                <option value="">{t('Choose a ticket category')}</option>
+                {ticketCategories.map((c) => <option key={c.key} value={c.key}>{c.name} ({c.key})</option>)}
+              </select>
+            ) : (
+              <input type="text" placeholder={t('Ticket category key (e.g. support)')} maxLength={32} value={action.ref} onChange={(ev) => update(ai, { ref: ev.target.value })} />
+            )
+          ) : action.type === 'embed' ? (
             <>
               <select value={action.ref} onChange={(ev) => update(ai, { ref: ev.target.value })} aria-label={t('Saved embed')}>
                 <option value="">{t('Choose a saved embed')}</option>

@@ -20,8 +20,36 @@ const { user, guilds, activeGuildId = '' } = Astro.props;
 const dt = makeT(getDashLang(Astro));
 const onProfile = !activeGuildId;
 const dashTip = dt('Your dashboard');
+const railData = JSON.stringify({
+  activeGuildId,
+  guilds: guilds.map((g) => ({
+    id: g.id,
+    name: g.name,
+    icon: g.icon,
+    premium: Boolean(g.premium),
+    letter: guildLetter(g.name),
+    letterStyle: guildLetterStyle(g.name),
+  })),
+  labels: {
+    folders: dt('Folders'),
+    newFolder: dt('New folder'),
+    editFolder: dt('Edit folder'),
+    folderName: dt('Folder name'),
+    folderNamePlaceholder: dt('e.g. Community, Staff...'),
+    color: dt('Color'),
+    servers: dt('Servers'),
+    noFolders: dt('No folders yet. Create one to group your servers with a custom name and color.'),
+    save: dt('Save'),
+    cancel: dt('Cancel'),
+    create: dt('Create'),
+    delete: dt('Delete'),
+    edit: dt('Edit'),
+    serverCount: dt('{n} servers'),
+    oneServer: dt('1 server'),
+  },
+});
 ---
-<nav class="vx-rail" id="vx-rail" aria-label={dt('Servers')}>
+<nav class="vx-rail" id="vx-rail" aria-label={dt('Servers')} data-active-guild={activeGuildId}>
   <a href="/dash/me" class:list={['vx-rail-item vx-rail-me', { active: onProfile }]} data-tip={dashTip} aria-label={dashTip} aria-current={onProfile ? 'page' : undefined}>
     <i class="vx-rail-pill" aria-hidden="true"></i>
     {user.avatar ? (
@@ -33,20 +61,39 @@ const dashTip = dt('Your dashboard');
 
   <div class="vx-rail-sep" aria-hidden="true"></div>
 
-  <div class="vx-rail-list">
-    {guilds.map((g) => {
-      const isActive = g.id === activeGuildId;
-      return (
-        <a href={`/dash/guild/${g.id}/overview`} class:list={['vx-rail-item', { active: isActive }]} data-tip={g.name} data-tip-prem={g.premium ? '1' : undefined} aria-label={g.name} aria-current={isActive ? 'page' : undefined}>
-          <i class="vx-rail-pill" aria-hidden="true"></i>
-          {g.icon ? (
-            <img src={g.icon} alt="" width="44" height="44" loading="lazy" referrerpolicy="no-referrer" draggable="false" />
-          ) : (
-            <span class="vx-rail-letter" style={guildLetterStyle(g.name)}>{guildLetter(g.name)}</span>
-          )}
-        </a>
-      );
-    })}
+  <div class="vx-rail-list" id="vx-rail-list">
+    <div class="vx-rail-folders" id="vx-rail-folders"></div>
+
+    {/* Circular shimmer skeletons shown when servers are still loading or temporarily unavailable. */}
+    <div class="vx-rail-skels" id="vx-rail-skels" hidden={guilds.length > 0} aria-hidden="true">
+      <span class="vx-rail-skel" style="--si:0"></span>
+      <span class="vx-rail-skel" style="--si:1"></span>
+      <span class="vx-rail-skel" style="--si:2"></span>
+      <span class="vx-rail-skel" style="--si:3"></span>
+      <span class="vx-rail-skel" style="--si:4"></span>
+    </div>
+
+    <div class="vx-rail-servers" id="vx-rail-servers">
+      {guilds.map((g) => {
+        const isActive = g.id === activeGuildId;
+        return (
+          <a href={`/dash/guild/${g.id}/overview`} class:list={['vx-rail-item', { active: isActive, 'is-img-loading': Boolean(g.icon) }]} data-guild-id={g.id} data-tip={g.name} data-tip-prem={g.premium ? '1' : undefined} aria-label={g.name} aria-current={isActive ? 'page' : undefined}>
+            <i class="vx-rail-pill" aria-hidden="true"></i>
+            {g.icon ? (
+              <img src={g.icon} alt="" width="44" height="44" loading="eager" referrerpolicy="no-referrer" draggable="false" />
+            ) : (
+              <span class="vx-rail-letter" style={guildLetterStyle(g.name)}>{guildLetter(g.name)}</span>
+            )}
+          </a>
+        );
+      })}
+    </div>
+
+    <div class="vx-rail-sep vx-rail-sep-soft" aria-hidden="true"></div>
+
+    <button type="button" class="vx-rail-item vx-rail-folder-mgr" id="vx-rail-folder-btn" data-tip={dt('Folders')} aria-haspopup="dialog" aria-label={dt('Folders')}>
+      <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216 72h-85.33L102.4 50.8A15.89 15.89 0 0 0 92.8 48H40a16 16 0 0 0-16 16v136a16 16 0 0 0 16 16h176a16 16 0 0 0 16-16V88a16 16 0 0 0-16-16m-64 80h-16v16a8 8 0 0 1-16 0v-16h-16a8 8 0 0 1 0-16h16v-16a8 8 0 0 1 16 0v16h16a8 8 0 0 1 0 16"/></svg>
+    </button>
 
     <button type="button" class="vx-rail-item vx-rail-add" data-sheet-open data-tip={dt('Add a server')} aria-haspopup="dialog" aria-expanded="false" aria-controls="ds-sheet" aria-label={dt('Add a server')}>
       <Icon name="ph:plus" width="20" height="20" />
@@ -54,20 +101,63 @@ const dashTip = dt('Your dashboard');
   </div>
 </nav>
 <div class="vx-rail-tip" id="vx-rail-tip" role="tooltip" hidden></div>
+
+<dialog class="vx-folder-modal" id="vx-folder-modal" aria-labelledby="vx-folder-modal-title">
+  <div class="vx-folder-dialog">
+    <div class="vx-folder-head">
+      <h3 id="vx-folder-modal-title">{dt('Folders')}</h3>
+      <button type="button" class="vx-folder-x" data-vf-close aria-label={dt('Close')}>×</button>
+    </div>
+    <div class="vx-folder-body" id="vx-folder-body"></div>
+  </div>
+</dialog>
+
+<script type="application/json" id="vx-rail-data" set:html={railData}></script>
 <script is:inline>
   (function () {
     var rail = document.getElementById('vx-rail');
     var tip = document.getElementById('vx-rail-tip');
-    if (!rail || !tip || rail.dataset.tipBound) return;
-    rail.dataset.tipBound = '1';
-    function show(el) {
+    var dataEl = document.getElementById('vx-rail-data');
+    if (!rail || !tip || !dataEl || rail.dataset.railBound) return;
+    rail.dataset.railBound = '1';
+
+    var payload = { activeGuildId: '', guilds: [], labels: {} };
+    try { payload = JSON.parse(dataEl.textContent || '{}'); } catch (e) {}
+    var L = payload.labels || {};
+    var GUILDS = Array.isArray(payload.guilds) ? payload.guilds : [];
+    var ACTIVE_ID = payload.activeGuildId || '';
+
+    // Smooth skeleton fade-in for every server icon image on the rail.
+    function bindImgFade(root) {
+      root.querySelectorAll('.vx-rail-item.is-img-loading img').forEach(function (img) {
+        var parent = img.closest('.vx-rail-item');
+        if (!parent) return;
+        var done = function () { parent.classList.remove('is-img-loading'); };
+        if (img.complete && img.naturalWidth > 0) done();
+        else {
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        }
+      });
+    }
+    bindImgFade(rail);
+
+    // Floating tooltip on hover.
+    function showTip(el) {
       var text = el.getAttribute('data-tip');
       if (!text) return;
       var prem = el.getAttribute('data-tip-prem') === '1';
+      var sub = el.getAttribute('data-tip-sub') || '';
       tip.textContent = '';
       var span = document.createElement('span');
       span.textContent = text;
       tip.appendChild(span);
+      if (sub) {
+        var meta = document.createElement('small');
+        meta.className = 'vx-rail-tip-sub';
+        meta.textContent = sub;
+        tip.appendChild(meta);
+      }
       if (prem) {
         var badge = document.createElement('em');
         badge.className = 'vx-rail-tip-prem';
@@ -80,18 +170,392 @@ const dashTip = dt('Your dashboard');
       tip.hidden = false;
       requestAnimationFrame(function () { tip.classList.add('on'); });
     }
-    function hide() {
+    function hideTip() {
       tip.classList.remove('on');
       tip.hidden = true;
     }
     rail.addEventListener('pointerover', function (e) {
-      var item = e.target && e.target.closest ? e.target.closest('.vx-rail-item[data-tip]') : null;
-      if (item) show(item);
+      var item = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (item) showTip(item);
     });
     rail.addEventListener('pointerout', function (e) {
-      var item = e.target && e.target.closest ? e.target.closest('.vx-rail-item[data-tip]') : null;
-      if (item) hide();
+      var item = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (item) hideTip();
     });
-    rail.addEventListener('scroll', hide, { passive: true });
+    rail.addEventListener('scroll', hideTip, { passive: true });
+
+    // ---- Server Folders (Carpetas) ----
+    var FOLDERS_KEY = 'petto-rail-folders:v1';
+    var OPEN_KEY = 'petto-rail-folders-open:v1';
+    var PALETTE = ['#5865f2', '#38bdf8', '#34d399', '#fbbf24', '#fb923c', '#f43f5e', '#c084fc', '#f472b6', '#94a3b8', '#e2e8f0'];
+    var FOLDER_CLOSED_SVG = '<svg width="21" height="21" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216 72h-85.33L102.4 50.8A15.89 15.89 0 0 0 92.8 48H40a16 16 0 0 0-16 16v136a16 16 0 0 0 16 16h176a16 16 0 0 0 16-16V88a16 16 0 0 0-16-16"/></svg>';
+    var FOLDER_OPEN_SVG = '<svg width="21" height="21" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M245 110.64A16 16 0 0 0 232 104h-24V88a16 16 0 0 0-16-16h-61.33l-28.27-21.2A15.89 15.89 0 0 0 92.8 48H40a16 16 0 0 0-16 16v144a8 8 0 0 0 8 8h179.1a16 16 0 0 0 15.72-12.92l20.89-80a16 16 0 0 0-2.71-12.44M40 64h52.8l26.67 20a8 8 0 0 0 4.8 1.6H192v18.4H75.31a16 16 0 0 0-15.18 10.94L40 176.22Z"/></svg>';
+
+    function readFolders() {
+      try {
+        var raw = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]');
+        if (!Array.isArray(raw)) return [];
+        return raw.filter(function (f) { return f && typeof f.id === 'string' && typeof f.name === 'string'; }).map(function (f) {
+          return {
+            id: f.id,
+            name: String(f.name).slice(0, 32),
+            color: /^#[0-9a-f]{6}$/i.test(String(f.color || '')) ? String(f.color) : PALETTE[0],
+            guildIds: Array.isArray(f.guildIds) ? f.guildIds.map(String) : [],
+          };
+        });
+      } catch (e) { return []; }
+    }
+    function saveFolders(list, syncRemote) {
+      try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(list)); } catch (e) {}
+      if (syncRemote !== false) {
+        fetch('/dash/rail-folders-api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folders: list }),
+        }).catch(function () {});
+      }
+    }
+    // Pull account-synced folders from the server so Brave, Edge, mobile, and Antigravity all share the same folders.
+    fetch('/dash/rail-folders-api', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !data.ok) return;
+        var local = readFolders();
+        if (data.hasSaved && Array.isArray(data.folders)) {
+          if (JSON.stringify(local) !== JSON.stringify(data.folders)) {
+            saveFolders(data.folders, false);
+            renderRailFolders();
+          }
+        } else if (local.length > 0) {
+          // First sync: push any existing local folders up to the account store.
+          saveFolders(local, true);
+        }
+      })
+      .catch(function () {});
+    function readOpenMap() {
+      try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '{}') || {}; } catch (e) { return {}; }
+    }
+    function saveOpenMap(map) {
+      try { localStorage.setItem(OPEN_KEY, JSON.stringify(map)); } catch (e) {}
+    }
+
+    var foldersHost = document.getElementById('vx-rail-folders');
+    var serversHost = document.getElementById('vx-rail-servers');
+    var serverMap = new Map();
+    if (serversHost) {
+      Array.prototype.slice.call(serversHost.querySelectorAll('.vx-rail-item[data-guild-id]')).forEach(function (el) {
+        serverMap.set(el.getAttribute('data-guild-id'), el);
+      });
+    }
+
+    function renderRailFolders() {
+      if (!foldersHost || !serversHost) return;
+      var folders = readFolders();
+      var openMap = readOpenMap();
+
+      // Return every server element to the main pool before redistributing.
+      GUILDS.forEach(function (g) {
+        var node = serverMap.get(g.id);
+        if (node) serversHost.appendChild(node);
+      });
+      foldersHost.textContent = '';
+
+      var claimed = new Set();
+      folders.forEach(function (folder) {
+        var members = [];
+        folder.guildIds.forEach(function (gid) {
+          if (claimed.has(gid)) return;
+          var node = serverMap.get(gid);
+          if (node) { claimed.add(gid); members.push(node); }
+        });
+        var hasActive = members.some(function (n) { return n.getAttribute('data-guild-id') === ACTIVE_ID; });
+        var isOpen = openMap[folder.id] !== undefined ? Boolean(openMap[folder.id]) : hasActive;
+        if (hasActive && openMap[folder.id] === undefined) {
+          openMap[folder.id] = true;
+          saveOpenMap(openMap);
+        }
+
+        var wrap = document.createElement('div');
+        wrap.className = 'vx-rail-folder' + (isOpen ? ' is-open' : '') + (hasActive ? ' has-active' : '');
+        wrap.style.setProperty('--fc', folder.color);
+        wrap.setAttribute('data-folder-id', folder.id);
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'vx-rail-item vx-rail-folder-btn' + (hasActive && !isOpen ? ' active' : '');
+        btn.setAttribute('aria-expanded', String(isOpen));
+        btn.setAttribute('aria-label', folder.name);
+        btn.setAttribute('data-tip', folder.name);
+        btn.setAttribute('data-tip-sub', members.length === 1 ? (L.oneServer || '1 server') : String(L.serverCount || '{n} servers').replace('{n}', String(members.length)));
+        btn.innerHTML = '<i class="vx-rail-pill" aria-hidden="true"></i><span class="vx-rail-folder-ico">' + (isOpen ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG) + '</span>';
+        btn.addEventListener('click', function () {
+          var next = !wrap.classList.contains('is-open');
+          wrap.classList.toggle('is-open', next);
+          btn.setAttribute('aria-expanded', String(next));
+          btn.classList.toggle('active', hasActive && !next);
+          var ico = btn.querySelector('.vx-rail-folder-ico');
+          if (ico) ico.innerHTML = next ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG;
+          var map = readOpenMap();
+          map[folder.id] = next;
+          saveOpenMap(map);
+        });
+        btn.addEventListener('contextmenu', function (e) {
+          e.preventDefault();
+          openModal(folder.id);
+        });
+        wrap.appendChild(btn);
+
+        var body = document.createElement('div');
+        body.className = 'vx-rail-folder-items';
+        var inner = document.createElement('div');
+        inner.className = 'vx-rail-folder-inner';
+        members.forEach(function (node) { inner.appendChild(node); });
+        body.appendChild(inner);
+        wrap.appendChild(body);
+        foldersHost.appendChild(wrap);
+      });
+      bindImgFade(rail);
+    }
+    renderRailFolders();
+
+    // ---- Folders Manager Modal ----
+    var modal = document.getElementById('vx-folder-modal');
+    var modalBody = document.getElementById('vx-folder-body');
+    var modalTitle = document.getElementById('vx-folder-modal-title');
+    var openBtn = document.getElementById('vx-rail-folder-btn');
+    var editingId = null;
+
+    function openModal(editId) {
+      if (!modal || !modalBody) return;
+      editingId = editId || null;
+      renderModal();
+      if (typeof modal.showModal === 'function' && !modal.open) modal.showModal();
+      modal.setAttribute('data-modal-open', '1');
+    }
+    function closeModal() {
+      if (!modal) return;
+      if (modal.open && typeof modal.close === 'function') modal.close();
+      modal.removeAttribute('data-modal-open');
+      editingId = null;
+    }
+
+    function renderModal() {
+      if (!modalBody || !modalTitle) return;
+      var folders = readFolders();
+      modalBody.textContent = '';
+
+      if (editingId !== null) {
+        var existing = editingId === '__new__' ? null : folders.find(function (f) { return f.id === editingId; });
+        modalTitle.textContent = existing ? (L.editFolder || 'Edit folder') : (L.newFolder || 'New folder');
+        var nameVal = existing ? existing.name : '';
+        var colorVal = existing ? existing.color : PALETTE[0];
+        var chosen = new Set(existing ? existing.guildIds : []);
+
+        var form = document.createElement('form');
+        form.className = 'vx-vf-form';
+
+        // Name field
+        var fName = document.createElement('div');
+        fName.className = 'vx-vf-field';
+        var lblName = document.createElement('label');
+        lblName.textContent = L.folderName || 'Folder name';
+        var inpName = document.createElement('input');
+        inpName.type = 'text';
+        inpName.maxLength = 32;
+        inpName.required = true;
+        inpName.placeholder = L.folderNamePlaceholder || 'e.g. Community, Staff...';
+        inpName.value = nameVal;
+        fName.appendChild(lblName);
+        fName.appendChild(inpName);
+        form.appendChild(fName);
+
+        // Color palette + custom picker
+        var fColor = document.createElement('div');
+        fColor.className = 'vx-vf-field';
+        var lblColor = document.createElement('label');
+        lblColor.textContent = L.color || 'Color';
+        var swatches = document.createElement('div');
+        swatches.className = 'vx-vf-swatches';
+        var customColor = document.createElement('input');
+        customColor.type = 'color';
+        customColor.className = 'vx-vf-color-custom';
+        customColor.value = colorVal;
+        function selectColor(hex) {
+          colorVal = hex;
+          customColor.value = hex;
+          swatches.querySelectorAll('.vx-vf-swatch').forEach(function (s) {
+            s.classList.toggle('active', s.getAttribute('data-color') === hex);
+          });
+        }
+        PALETTE.forEach(function (hex) {
+          var sw = document.createElement('button');
+          sw.type = 'button';
+          sw.className = 'vx-vf-swatch' + (hex === colorVal ? ' active' : '');
+          sw.setAttribute('data-color', hex);
+          sw.style.background = hex;
+          sw.setAttribute('aria-label', hex);
+          sw.addEventListener('click', function () { selectColor(hex); });
+          swatches.appendChild(sw);
+        });
+        customColor.addEventListener('input', function () { selectColor(customColor.value); });
+        swatches.appendChild(customColor);
+        fColor.appendChild(lblColor);
+        fColor.appendChild(swatches);
+        form.appendChild(fColor);
+
+        // Servers checklist
+        var fGuilds = document.createElement('div');
+        fGuilds.className = 'vx-vf-field';
+        var lblGuilds = document.createElement('label');
+        lblGuilds.textContent = L.servers || 'Servers';
+        var gList = document.createElement('div');
+        gList.className = 'vx-vf-guilds';
+        GUILDS.forEach(function (g) {
+          var row = document.createElement('label');
+          row.className = 'vx-vf-guild' + (chosen.has(g.id) ? ' is-picked' : '');
+          var cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = chosen.has(g.id);
+          cb.addEventListener('change', function () {
+            if (cb.checked) chosen.add(g.id); else chosen.delete(g.id);
+            row.classList.toggle('is-picked', cb.checked);
+          });
+          var ico = document.createElement('span');
+          ico.className = 'vx-vf-guild-ico';
+          if (g.icon) {
+            var im = document.createElement('img');
+            im.src = g.icon;
+            im.alt = '';
+            im.width = 24;
+            im.height = 24;
+            ico.appendChild(im);
+          } else {
+            ico.textContent = g.letter || '?';
+          }
+          var nm = document.createElement('span');
+          nm.className = 'vx-vf-guild-name';
+          nm.textContent = g.name;
+          row.appendChild(cb);
+          row.appendChild(ico);
+          row.appendChild(nm);
+          gList.appendChild(row);
+        });
+        fGuilds.appendChild(lblGuilds);
+        fGuilds.appendChild(gList);
+        form.appendChild(fGuilds);
+
+        // Actions
+        var foot = document.createElement('div');
+        foot.className = 'vx-vf-foot';
+        var btnCancel = document.createElement('button');
+        btnCancel.type = 'button';
+        btnCancel.className = 'btn btn-ghost btn-sm';
+        btnCancel.textContent = L.cancel || 'Cancel';
+        btnCancel.addEventListener('click', function () { editingId = null; renderModal(); });
+        var btnSave = document.createElement('button');
+        btnSave.type = 'submit';
+        btnSave.className = 'btn btn-accent btn-sm';
+        btnSave.textContent = existing ? (L.save || 'Save') : (L.create || 'Create');
+        foot.appendChild(btnCancel);
+        foot.appendChild(btnSave);
+        form.appendChild(foot);
+
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var cleanName = inpName.value.trim();
+          if (!cleanName) { inpName.focus(); return; }
+          var pickedIds = Array.from(chosen);
+          // Remove picked servers from other folders so a server lives in one folder at a time.
+          var updated = folders.map(function (f) {
+            if (existing && f.id === existing.id) {
+              return { id: f.id, name: cleanName, color: colorVal, guildIds: pickedIds };
+            }
+            return { id: f.id, name: f.name, color: f.color, guildIds: f.guildIds.filter(function (id) { return !chosen.has(id); }) };
+          });
+          if (!existing) {
+            updated.push({ id: 'f-' + Date.now().toString(36), name: cleanName, color: colorVal, guildIds: pickedIds });
+          }
+          saveFolders(updated);
+          renderRailFolders();
+          editingId = null;
+          renderModal();
+        });
+
+        modalBody.appendChild(form);
+        requestAnimationFrame(function () { inpName.focus(); });
+        return;
+      }
+
+      // List view
+      modalTitle.textContent = L.folders || 'Folders';
+      if (!folders.length) {
+        var empty = document.createElement('p');
+        empty.className = 'vx-vf-empty';
+        empty.textContent = L.noFolders || 'No folders yet.';
+        modalBody.appendChild(empty);
+      } else {
+        var list = document.createElement('div');
+        list.className = 'vx-vf-list';
+        folders.forEach(function (f) {
+          var row = document.createElement('div');
+          row.className = 'vx-vf-row';
+          var badge = document.createElement('span');
+          badge.className = 'vx-vf-row-ico';
+          badge.style.setProperty('--fc', f.color);
+          badge.innerHTML = FOLDER_CLOSED_SVG;
+          var info = document.createElement('div');
+          info.className = 'vx-vf-row-info';
+          var strong = document.createElement('strong');
+          strong.textContent = f.name;
+          var count = document.createElement('small');
+          count.textContent = f.guildIds.length === 1 ? (L.oneServer || '1 server') : String(L.serverCount || '{n} servers').replace('{n}', String(f.guildIds.length));
+          info.appendChild(strong);
+          info.appendChild(count);
+
+          var acts = document.createElement('div');
+          acts.className = 'vx-vf-row-acts';
+          var bEdit = document.createElement('button');
+          bEdit.type = 'button';
+          bEdit.className = 'btn btn-ghost btn-sm';
+          bEdit.textContent = L.edit || 'Edit';
+          bEdit.addEventListener('click', function () { editingId = f.id; renderModal(); });
+          var bDel = document.createElement('button');
+          bDel.type = 'button';
+          bDel.className = 'btn btn-ghost btn-sm vx-vf-del';
+          bDel.textContent = L.delete || 'Delete';
+          bDel.addEventListener('click', function () {
+            saveFolders(folders.filter(function (x) { return x.id !== f.id; }));
+            renderRailFolders();
+            renderModal();
+          });
+          acts.appendChild(bEdit);
+          acts.appendChild(bDel);
+
+          row.appendChild(badge);
+          row.appendChild(info);
+          row.appendChild(acts);
+          list.appendChild(row);
+        });
+        modalBody.appendChild(list);
+      }
+
+      var footer = document.createElement('div');
+      footer.className = 'vx-vf-foot';
+      var btnNew = document.createElement('button');
+      btnNew.type = 'button';
+      btnNew.className = 'btn btn-accent btn-sm';
+      btnNew.textContent = '+ ' + (L.newFolder || 'New folder');
+      btnNew.addEventListener('click', function () { editingId = '__new__'; renderModal(); });
+      footer.appendChild(btnNew);
+      modalBody.appendChild(footer);
+    }
+
+    if (openBtn) openBtn.addEventListener('click', function () { openModal(null); });
+    if (modal) {
+      modal.addEventListener('click', function (e) {
+        if (e.target === modal || (e.target && e.target.closest && e.target.closest('[data-vf-close]'))) closeModal();
+      });
+      modal.addEventListener('cancel', function (e) { e.preventDefault(); closeModal(); });
+    }
   })();
 </script>

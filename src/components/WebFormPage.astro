@@ -90,7 +90,7 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
   <div class="wf-shell">
     <header class="wf-top">
       <span class="wf-brand">
-        {showIcon && (server?.icon ? <img src={server.icon} alt="" width="34" height="34" data-wf-icon /> : server ? <span class="wf-letter" data-wf-letter>{server.name.slice(0, 1) || '?'}</span> : <img src="/assets/mascot-icon.webp" alt="" width="34" height="34" data-wf-icon />)}
+        {showIcon && (server?.icon ? <img src={server.icon} alt="" width="34" height="34" data-wf-icon referrerpolicy="no-referrer" /> : server ? <span class="wf-letter" data-wf-letter>{server.name.slice(0, 1) || '?'}</span> : <img src="/assets/mascot-icon.webp" alt="" width="34" height="34" data-wf-icon />)}
         <span data-wf-server>{showName ? server!.name : server ? '' : 'Petto'}</span>
       </span>
       <nav class="wf-langs" aria-label="Language">
@@ -253,6 +253,43 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
           if (q.type === 'multi') box.appendChild(el('p', { class: 'wf-help' }, q.max_choices ? fill(texts.pickUpTo, { a: q.max_choices }) : texts.pickAll));
         }
         box.appendChild(el('p', { class: 'wf-err', 'data-err': true, 'aria-live': 'polite' }));
+        if (Array.isArray(q.subquestions) && q.subquestions.length) {
+          var subHost = el('div', { class: 'wf-subs' });
+          q.subquestions.forEach(function (sq, si) {
+            var sbox = el('fieldset', {
+              class: 'wf-q wf-subq',
+              'data-q': sq.id,
+              'data-parent': q.id,
+              'data-parent-type': q.type,
+              'data-parent-opts': JSON.stringify(q.options || []),
+              'data-cond-mode': (sq.show_when && sq.show_when.mode) || 'always',
+              'data-cond-val': (sq.show_when && sq.show_when.value) || '',
+              'data-step': String(Math.floor(index / PAGE)),
+              'data-type': sq.type,
+              'data-required': sq.required ? '1' : '0',
+              'data-maxc': sq.max_choices == null ? '' : sq.max_choices,
+            });
+            var sl = el('legend');
+            sl.appendChild(el('span', { class: 'wf-n wf-subn' }, (index + 1) + '.' + (si + 1)));
+            sl.appendChild(el('span', { class: 'wf-label' }, sq.label));
+            sl.appendChild(sq.required ? el('em', { class: 'wf-req', 'aria-label': texts.requiredLabel }, '*') : el('span', { class: 'wf-opt' }, texts.optional));
+            sbox.appendChild(sl);
+            if (sq.help) sbox.appendChild(el('p', { class: 'wf-help' }, sq.help));
+            var sname = 'q_' + sq.id;
+            if (sq.type === 'short') sbox.appendChild(el('input', { type: 'text', name: sname, maxlength: 1000, placeholder: sq.placeholder || '', 'aria-label': sq.label }));
+            else if (sq.type === 'paragraph') sbox.appendChild(el('textarea', { name: sname, maxlength: 4000, placeholder: sq.placeholder || '', rows: '3', 'aria-label': sq.label }));
+            else if (sq.type === 'number') sbox.appendChild(el('input', { type: 'text', inputmode: 'decimal', name: sname, maxlength: '30', placeholder: sq.placeholder || '', 'aria-label': sq.label }));
+            else if (sq.type === 'yesno') { var srow = el('div', { class: 'wf-choices wf-row' }); srow.appendChild(choice('radio', sname, 'yes', texts.yes)); srow.appendChild(choice('radio', sname, 'no', texts.no)); sbox.appendChild(srow); }
+            else if (sq.type === 'choice' || sq.type === 'multi') {
+              var sgrid = el('div', { class: 'wf-choices' });
+              (sq.options || []).forEach(function (opt, oi) { sgrid.appendChild(choice(sq.type === 'multi' ? 'checkbox' : 'radio', sname, 'o' + oi, opt)); });
+              sbox.appendChild(sgrid);
+            }
+            sbox.appendChild(el('p', { class: 'wf-err', 'data-err': true, 'aria-live': 'polite' }));
+            subHost.appendChild(sbox);
+          });
+          box.appendChild(subHost);
+        }
         return box;
       };
       var alertBox = function (text) {
@@ -261,14 +298,53 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
         box.querySelector('span').textContent = text || '';
       };
       var boxes = function () { return Array.prototype.slice.call(list.querySelectorAll('[data-q]')); };
+      var activeBoxes = function () { return boxes().filter(function (b) { return !b.classList.contains('wf-sub-off'); }); };
+      var readBoxVal = function (box) {
+        var type = box.dataset.type;
+        if (type === 'multi') return Array.prototype.map.call(box.querySelectorAll(':scope > .wf-choices input:checked'), function (i) { return i.value; });
+        if (type === 'choice' || type === 'yesno') { var c = box.querySelector(':scope > .wf-choices input:checked'); return c ? c.value : ''; }
+        var inp = box.querySelector(':scope > input[name^="q_"], :scope > textarea');
+        return inp ? inp.value : '';
+      };
+      var syncSubquestions = function () {
+        list.querySelectorAll('.wf-subq').forEach(function (sbox) {
+          var pbox = list.querySelector('[data-q="' + sbox.dataset.parent + '"]:not(.wf-subq)');
+          var mode = sbox.dataset.condMode || 'always';
+          var target = (sbox.dataset.condVal || '').trim().toLowerCase();
+          var show = true;
+          if (mode !== 'always' && pbox) {
+            var raw = readBoxVal(pbox);
+            var opts = [];
+            try { opts = JSON.parse(sbox.dataset.parentOpts || '[]'); } catch (e) {}
+            var expand = function (v) {
+              if (Array.isArray(v)) return v.reduce(function (a, x) { return a.concat(expand(x)); }, []);
+              var s = String(v || '').trim();
+              if (!s) return [];
+              if (/^o\d+$/.test(s) && opts[Number(s.slice(1))]) return [s, opts[Number(s.slice(1))]];
+              return [s];
+            };
+            var vals = expand(raw);
+            if (mode === 'not_empty') show = vals.length > 0;
+            else if (mode === 'equals') show = target ? vals.some(function (v) { return v.toLowerCase() === target; }) : vals.length > 0;
+            else if (mode === 'includes') show = target ? vals.some(function (v) { return v.toLowerCase().indexOf(target) !== -1; }) : vals.length > 0;
+          }
+          sbox.classList.toggle('wf-sub-off', !show);
+          sbox.hidden = !show || Number(sbox.dataset.step) !== step;
+          if (!show) mark(sbox, '');
+        });
+      };
       var answered = function (box) {
         var type = box.dataset.type;
-        if (type === 'short' || type === 'paragraph' || type === 'number') return Boolean((box.querySelector('input[name^="q_"], textarea').value || '').trim());
-        return Boolean(box.querySelector('input[name^="q_"]:checked'));
+        if (type === 'short' || type === 'paragraph' || type === 'number') {
+          var inp = box.querySelector(':scope > input[name^="q_"], :scope > textarea');
+          return Boolean(inp && (inp.value || '').trim());
+        }
+        return Boolean(box.querySelector(':scope > .wf-choices input[name^="q_"]:checked'));
       };
       // The bar over the questions: how many are answered, and the step when the form has more than five questions.
       var progress = function () {
-        var all = boxes();
+        syncSubquestions();
+        var all = activeBoxes();
         var done = all.filter(answered).length;
         $('[data-wf-bar]').style.width = (all.length ? Math.round((done / all.length) * 100) : 0) + '%';
         $('[data-wf-answered]').textContent = fill(texts.answered, { a: done, b: all.length });
@@ -276,7 +352,9 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
       };
       var goTo = function (n, scroll) {
         step = Math.max(0, Math.min(steps - 1, n));
-        boxes().forEach(function (box) { box.hidden = Number(box.dataset.step) !== step; });
+        boxes().forEach(function (box) {
+          if (!box.classList.contains('wf-subq')) box.hidden = Number(box.dataset.step) !== step;
+        });
         $('[data-wf-back]').hidden = step === 0;
         $('[data-wf-next]').hidden = step >= steps - 1;
         $('[data-wf-send]').hidden = step < steps - 1;
@@ -286,12 +364,13 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
 
       // The same checks as the bot, before sending, so a mistake is shown at once. The bot checks everything again.
       var check = function (box) {
+        if (box.classList.contains('wf-sub-off')) { mark(box, ''); return true; }
         var type = box.dataset.type;
         var required = box.dataset.required === '1';
         var msg = '';
         if (type === 'short' || type === 'paragraph' || type === 'number') {
-          var input = box.querySelector('input[name^="q_"], textarea');
-          var text = (input.value || '').trim();
+          var input = box.querySelector(':scope > input[name^="q_"], :scope > textarea');
+          var text = (input && input.value || '').trim();
           if (!text) { if (required) msg = texts.required; }
           else if (type === 'number') {
             var normal = text.replace(/\s/g, '').replace(',', '.');
@@ -302,24 +381,24 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
             }
           } else if (box.dataset.min && text.length < Number(box.dataset.min)) msg = fill(texts.short, { count: box.dataset.min });
         } else {
-          var picked = box.querySelectorAll('input[name^="q_"]:checked').length;
+          var picked = box.querySelectorAll(':scope > .wf-choices input[name^="q_"]:checked').length;
           if (!picked && required) msg = texts.required;
           else if (type === 'multi' && box.dataset.maxc && picked > Number(box.dataset.maxc)) msg = fill(texts.many, { count: box.dataset.maxc });
         }
         mark(box, msg);
         return !msg;
       };
-      var mark = function (box, msg) { box.classList.toggle('wf-q-bad', Boolean(msg)); box.querySelector('[data-err]').textContent = msg || ''; };
+      var mark = function (box, msg) { box.classList.toggle('wf-q-bad', Boolean(msg)); var err = box.querySelector(':scope > [data-err]'); if (err) err.textContent = msg || ''; };
       form.addEventListener('change', function (event) { var box = event.target.closest('[data-q]'); if (box && box.classList.contains('wf-q-bad')) check(box); progress(); });
       form.addEventListener('input', progress);
       form.addEventListener('focusout', function (event) { var box = event.target.closest('[data-q]'); if (box && event.target.matches('input[type=text], textarea') && event.target.value) check(box); });
       var collect = function () {
+        syncSubquestions();
         var values = {};
-        boxes().forEach(function (box) {
-          var qid = box.dataset.q, type = box.dataset.type;
-          if (type === 'multi') values[qid] = Array.prototype.map.call(box.querySelectorAll('input:checked'), function (i) { return i.value; });
-          else if (type === 'choice' || type === 'yesno') { var c = box.querySelector('input:checked'); if (c) values[qid] = c.value; }
-          else values[qid] = box.querySelector('input, textarea').value;
+        activeBoxes().forEach(function (box) {
+          var qid = box.dataset.q;
+          var val = readBoxVal(box);
+          if (val !== '' && !(Array.isArray(val) && !val.length)) values[qid] = val;
         });
         return values;
       };
@@ -571,6 +650,11 @@ const style = [color && `--wf:${color}`, ink && `--wf-ink:${ink}`].filter(Boolea
   @keyframes wfSpin { to { transform: rotate(360deg); } }
   @keyframes wfBlink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .wf-screen, .wf-card, .wf-q, .wf-done-icon, .wf-caret { animation: none; } .wf-bar i { transition: none; } }
+  .wf-subs { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding-left: 14px; border-left: 2px solid color-mix(in srgb, var(--wf, #f0a88f) 45%, var(--border)); }
+  .wf-subs:not(:has(.wf-subq:not([hidden]))) { display: none; }
+  .wf-subq { background: color-mix(in srgb, var(--wf, #f0a88f) 4%, var(--card)); padding: 14px 16px; border-radius: 12px; animation: wf-sub-in .22s ease both; }
+  .wf-subn { font-size: 11px; padding: 0 6px; width: auto; }
+  @keyframes wf-sub-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   @media (max-width: 560px) {
     .wf-shell { padding: 12px 12px 32px; }
     .wf-brand { font-size: 16px; }

@@ -9,6 +9,7 @@ import { ensureGuildRow } from '../../../../utils/ensureGuild';
 import { callPettoForms } from '../../../../utils/pettoBotApi';
 import { lastAnswer, markPending, rememberAnswer, sharedCall, withinBudget } from '../../../../utils/liveCall';
 import { normalizeForm, normalizeQuestions, slugName, newPublicId, NAME, FORM_PLAN, STATUSES, EMBED_COLUMNS, NEWER_PAGE_COLUMNS, usesPremiumLook } from '../../../../utils/forms';
+import { loadFormBrand, saveFormBrand, DEFAULT_FORM_BRAND, normalizeFormBrand } from '../../../../utils/formBrand';
 import { hasPremiumForGuild } from '../../../../utils/premium';
 import { makeT, getDashLang } from '../../../../i18n/dash';
 
@@ -26,7 +27,7 @@ if (!botToken || !apiUrl || !apiKey) return Astro.redirect('/dash/manage?error=s
 
 const apiHeaders = { apikey: apiKey, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
 const SNOWFLAKE = /^\d{15,25}$/;
-const SECTIONS = ['forms', 'submissions', 'panels'];
+const SECTIONS = ['forms', 'submissions', 'panels', 'brand'];
 const section = SECTIONS.includes(String(Astro.url.searchParams.get('section'))) ? String(Astro.url.searchParams.get('section')) : 'forms';
 const formParam = Astro.url.searchParams.get('form');
 const statusParam = String(Astro.url.searchParams.get('status') ?? 'pending');
@@ -164,6 +165,24 @@ if (Astro.request.method === 'POST') {
     const days = Math.min(365, Math.max(1, Math.trunc(Number(form.get('retention_days'))) || 30));
     const res = await rest('form_config?on_conflict=guild_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ guild_id: id, retention_days: days, updated_at: new Date().toISOString() }) });
     message = res.ok ? { kind: 'ok', text: dt('Saved.') } : { kind: 'err', text: dt('It could not be saved, try again.') };
+  } else if (action === 'save_brand') {
+    const brandInput = normalizeFormBrand({
+      name: form.get('brand_name'),
+      tagline: form.get('tagline'),
+      banner_url: form.get('banner_url'),
+      icon_url: form.get('icon_url'),
+      theme: form.get('theme'),
+      accent: form.get('accent'),
+      background: form.get('page_background'),
+      embed_title: form.get('embed_title'),
+      embed_description: lines(form.get('embed_description')),
+      embed_image: form.get('embed_image'),
+      embed_color: form.get('embed_color'),
+      embed_thumbnail: form.get('embed_thumbnail') === 'on',
+    });
+    if (!premiumActive && (brandInput.background === 'aurora' || brandInput.background === 'waves')) brandInput.background = 'gradient';
+    const ok = await saveFormBrand(Astro, id, brandInput);
+    message = ok ? { kind: 'ok', text: dt('Saved.') } : { kind: 'err', text: dt('It could not be saved, try again.') };
   } else if (action === 'post_panel') {
     const color = text(form.get('panel_color'), 7);
     const result = await callPettoForms(Astro, id, session.userId, 'panel', {
@@ -193,7 +212,7 @@ const subsArgs = { status: statusFilter, form_id: formFilter || null, q: section
 const summaryStamp = Astro.request.method === 'POST' ? `post-${Date.now()}-${Math.random()}` : String((Astro.locals as Record<string, unknown>).dashVersion ?? '');
 const summaryCall = section === 'submissions' ? null : sharedCall(`forms-summary:${id}:${session.userId}:${summaryStamp}:${statusFilter}:${formFilter}`, () => callPettoForms(Astro, id, session.userId, 'submissions', subsArgs, dashLang), (result) => (result.ok ? 60_000 : 3_000));
 // The submissions are read through the bot (it keeps the cap and the retention); the forms and their settings straight from the database.
-const [guildInfo, formsRes, subsResult, panelsRes, rolesRes, channelsRes, templatesRes] = await runBatched([
+const [guildInfo, formsRes, subsResult, panelsRes, rolesRes, channelsRes, templatesRes, formBrand] = await runBatched([
   () => getGuildInfo(id, botToken),
   () => rest(`forms?guild_id=eq.${id}&select=*&order=id.asc`),
   () => (summaryCall ? withinBudget(summaryCall, SUMMARY_BUDGET_MS).then((ready) => ready?.value ?? null) : callPettoForms(Astro, id, session.userId, 'submissions', subsArgs, dashLang)),
@@ -201,6 +220,7 @@ const [guildInfo, formsRes, subsResult, panelsRes, rolesRes, channelsRes, templa
   () => (needsLists || section === 'submissions' ? getGuildList(Astro, id, botToken, 'roles') : Promise.resolve(null)),
   () => (needsLists ? getGuildList(Astro, id, botToken, 'channels') : Promise.resolve(null)),
   () => (needsLists ? rest(`embed_templates?guild_id=eq.${id}&select=name&order=name.asc`) : Promise.resolve(null)),
+  () => (section === 'brand' ? loadFormBrand(Astro, id) : Promise.resolve({ ...DEFAULT_FORM_BRAND })),
 ], 5);
 if (!guildInfo) return Astro.redirect('/dash/manage?error=bot_not_in_guild');
 
@@ -222,5 +242,5 @@ const editForm = editing === 'new' ? 'new' : editing ? forms.find((f) => String(
 <DashForms
   user={session} guildId={id} guildName={guildInfo.name} guildIcon={guildInfo.icon ?? '/assets/mascot-icon.webp'}
   section={section} forms={forms} pending={pending} submissions={submissions} panels={panels} roles={roles} channels={channels} templates={templates}
-  editing={editForm} storage={storage} statusFilter={statusFilter} formFilter={formFilter} search={search} plan={plan} ready={ready} message={message} premiumActive={premiumActive}
+  editing={editForm} storage={storage} statusFilter={statusFilter} formFilter={formFilter} search={search} plan={plan} ready={ready} message={message} premiumActive={premiumActive} brand={formBrand}
 />

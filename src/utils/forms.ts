@@ -1,5 +1,7 @@
 // Forms (applications): the same rules as the bot (petto-bot src/utils/forms.js), so what the dashboard saves is what the bot asks.
 // The forms are saved straight in the database; reviewing a submission and posting a panel go through the bot.
+import { normalizeSubquestions, type SubQuestion } from './formEngine';
+export type { SubQuestion, SubQuestionCondition, SubConditionMode } from './formEngine';
 
 export const QUESTION_TYPES = ['short', 'paragraph', 'number', 'yesno', 'choice', 'multi'] as const;
 export type QuestionType = (typeof QUESTION_TYPES)[number];
@@ -59,6 +61,7 @@ export const formSharePath = formWebPath;
 export interface Question {
   id: string; type: QuestionType; label: string; help: string | null; description: string | null; image: string | null; placeholder: string | null; required: boolean;
   min_length?: number; max_length?: number; min_value?: number | null; max_value?: number | null; options?: string[]; max_choices?: number;
+  subquestions?: SubQuestion[];
 }
 export interface MessageSetting { text?: string; template?: string }
 export interface FormRow {
@@ -189,6 +192,8 @@ export function normalizeQuestion(input: any, index = 0, seen = new Set<string>(
     question.options = options;
     if (type === 'multi') question.max_choices = whole(input?.max_choices, 1, options.length, options.length);
   }
+  const subs = normalizeSubquestions(input?.subquestions, id, seen);
+  if (subs.length) question.subquestions = subs;
   return question;
 }
 

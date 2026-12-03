@@ -71,17 +71,23 @@ const MODE_LETTER: Record<string, string> = { ephemeral: 'e', public: 'p', dm: '
  * The bot answers the click from it. Null when nothing valid is left (a role that is gone, an id over 100 characters) or there are no roles.
  */
 export function actionCustomId(actions: ButtonAction[] | undefined, roles: ActionRoles | null | undefined, index: number): string | null {
-  if (!roles || !Array.isArray(actions)) return null;
+  if (!Array.isArray(actions)) return null;
   const segments: string[] = [];
   let hasEmbed = false;
+  let hasTicket = false;
   for (const action of actions.slice(0, 4)) {
     if (!action || typeof action !== 'object') continue;
-    if (action.type === 'embed') {
+    if (action.type === 'ticket') {
+      const key = String(action.ref ?? '').trim().toLowerCase();
+      if (hasTicket || !/^[a-z0-9_-]{1,32}$/.test(key)) continue;
+      hasTicket = true;
+      segments.push(`k${key}`);
+    } else if (action.type === 'embed') {
       const name = String(action.ref ?? '').toLowerCase();
       if (hasEmbed || !/^[a-z0-9_-]{1,32}$/.test(name)) continue;
       hasEmbed = true;
       segments.push(`e${MODE_LETTER[String(action.mode ?? 'ephemeral').toLowerCase()] ?? 'e'}${name}`);
-    } else if (ROLE_LETTER[action.type]) {
+    } else if (ROLE_LETTER[action.type] && roles) {
       const text = String(action.ref ?? '').trim();
       const id = /^<@&(\d{15,25})>$/.exec(text)?.[1] ?? (/^\d{15,25}$/.test(text) ? text : null);
       const name = text.replace(/^@/, '').toLowerCase();
@@ -150,6 +156,7 @@ const V2_FLAG = 32768;
 function buildV2Message(nodes: V2Node[], fill: (text: string) => string, images: { userAvatar: string | null; serverIcon: string | null }, userId: string, roles: ActionRoles | null) {
   let actionIndex = 0;
   let displayIndex = 0;
+  let selectIndex = 0;
   const picture = (value?: string) => {
     const raw = (value ?? '').trim();
     if (AVATAR_TOKENS.has(raw)) return (raw.includes('guild') || raw.includes('server') ? images.serverIcon : images.userAvatar) ?? '';
@@ -189,7 +196,22 @@ function buildV2Message(nodes: V2Node[], fill: (text: string) => string, images:
           return { type: 2, style: Number(node.style), custom_id: `petto_display:${displayIndex}`, ...(label ? { label } : {}), ...emoji };
         }
         const label = text(node.label ?? ''); const url = picture(node.url); return url && (label || parsedEmoji) ? { type: 2, style: 5, ...(label ? { label: label.slice(0, 80) } : {}), url, ...emoji, ...(node.disabled ? { disabled: true } : {}) } : null; }
-      case 1: { const buttons = (node.components ?? []).map(walk).filter(Boolean); return buttons.length ? { type: 1, components: buttons } : null; }
+      case 3: {
+        const options = (node.options ?? []).slice(0, 25).map((opt: any, idx: number) => {
+          const label = text(opt?.label ?? '').replace(/\*\*/g, '').slice(0, 100);
+          const value = actionCustomId(opt?.actions, roles, idx);
+          if (!label || !value) return null;
+          const description = opt?.description ? text(opt.description).slice(0, 100) : '';
+          const parsedEmoji = normalizeDiscordEmoji(opt?.emoji);
+          return { label, value, ...(description ? { description } : {}), ...(parsedEmoji ? { emoji: parsedEmoji } : {}) };
+        }).filter(Boolean);
+        if (!options.length) return null;
+        const customId = `ebs:${selectIndex.toString(36)}`;
+        selectIndex += 1;
+        const placeholder = node.placeholder ? text(node.placeholder).slice(0, 150) : '';
+        return { type: 3, custom_id: customId, options, ...(placeholder ? { placeholder } : {}), ...(node.disabled ? { disabled: true } : {}) };
+      }
+      case 1: { const items = (node.components ?? []).map(walk).filter(Boolean); return items.length ? { type: 1, components: items } : null; }
       case 17: {
         const children = (node.components ?? []).flatMap((child: any) => { const built = walk(child); return Array.isArray(built) ? built : built ? [built] : []; });
         return children.length ? { type: 17, ...(typeof node.accent_color === 'number' ? { accent_color: node.accent_color } : {}), ...(node.spoiler ? { spoiler: true } : {}), components: children } : null;

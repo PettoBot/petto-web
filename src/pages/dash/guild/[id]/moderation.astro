@@ -52,6 +52,27 @@ if (Astro.request.method === 'POST') {
       ? await callPettoCases(Astro, id, session.userId, 'edit', { case: number, reason: String(form.get('reason') ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 1000) }, dashLang)
       : await callPettoCases(Astro, id, session.userId, 'delete', { case: number }, dashLang);
     caseMessage = { kind: result.ok ? 'ok' : 'err', number, text: result.message || (result.ok ? dt('Saved.') : dt('Petto did not answer. Try again in a moment.')) };
+  } else if (action === 'case_bulk_delete') {
+    const dashLang = getDashLang(Astro);
+    const dt = makeT(dashLang);
+    const nums = [...new Set(String(form.get('cases') ?? '').split(',').map((v) => Math.trunc(Number(v))).filter((n) => n > 0))].slice(0, 25);
+    if (!nums.length) {
+      caseMessage = { kind: 'err', number: 0, text: dt('Nothing changed.') };
+    } else {
+      let okCount = 0;
+      let failCount = 0;
+      for (const num of nums) {
+        const res = await callPettoCases(Astro, id, session.userId, 'delete', { case: num }, dashLang).catch(() => ({ ok: false, message: '' }));
+        if (res.ok) okCount += 1; else failCount += 1;
+      }
+      caseMessage = {
+        kind: failCount === 0 && okCount > 0 ? 'ok' : 'err',
+        number: 0,
+        text: okCount > 0
+          ? dt('Deleted {n} case(s).', { n: okCount }) + (failCount ? ` (${failCount} failed)` : '')
+          : dt('Petto did not answer. Try again in a moment.'),
+      };
+    }
   }
 
   if (action === 'config') {
@@ -66,7 +87,32 @@ if (Astro.request.method === 'POST') {
       allowedInvites.add(code);
     }
 
-    await Promise.all([
+    // Parse AG1 extras (Predefined Reasons + Moderator Privacy + Anti-double-punish safeguard).
+    let parsedReasons: { alias: string; text: string }[] = [];
+    try {
+      const raw = JSON.parse(String(form.get('ag1_predefined_reasons') ?? '[]'));
+      if (Array.isArray(raw)) {
+        const seen = new Set<string>();
+        for (const item of raw) {
+          const alias = String(item?.alias ?? '').trim().toLowerCase().replace(/\s+/g, '-').slice(0, 24);
+          const text = String(item?.text ?? '').replace(/\r\n?/g, ' ').trim().slice(0, 300);
+          if (!alias || !text || seen.has(alias)) continue;
+          seen.add(alias);
+          parsedReasons.push({ alias, text });
+          if (parsedReasons.length >= 25) break;
+        }
+      }
+    } catch {}
+    const ag1ExtrasPayload = {
+      hideModInDm: form.get('ag1_hide_mod_dm') === 'on',
+      hideModInReply: form.get('ag1_hide_mod_reply') === 'on',
+      confirmRecentMinutes: Math.min(60, Math.max(0, Math.floor(Number(form.get('ag1_confirm_recent_minutes') ?? 0) || 0))),
+      cmdLimitMax: Math.min(50, Math.max(0, Math.floor(Number(form.get('ag1_cmd_limit_max') ?? 0) || 0))),
+      cmdLimitWindow: Math.min(3600, Math.max(10, Math.floor(Number(form.get('ag1_cmd_limit_window') ?? 60) || 60))),
+      predefinedReasons: parsedReasons,
+    };
+
+    const [amSaveRes] = await Promise.all([
       fetch(`${apiUrl}/rest/v1/automod_config?on_conflict=guild_id`, {
         method: 'POST',
         headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -102,17 +148,30 @@ if (Astro.request.method === 'POST') {
           strike_mute_minutes: automodNumber('strike_mute_minutes', form.get('strike_mute_minutes')),
           updated_at: new Date().toISOString(),
         }),
-      }),
+      }).catch(() => null),
       fetch(`${apiUrl}/rest/v1/sticky_roles_config?on_conflict=guild_id`, {
         method: 'POST',
         headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
         body: JSON.stringify({ guild_id: id, enabled: form.get('sticky_roles_enabled') === 'on' }),
-      }),
+      }).catch(() => null),
+      fetch(`${apiUrl}/rest/v1/global_stats?on_conflict=id`, {
+        method: 'POST',
+        headers: { ...apiHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ id: `ag1_mod_extras:${id}`, data: ag1ExtrasPayload, updated_at: new Date().toISOString() }),
+      }).catch(() => null),
     ]);
-    saved = true;
+    saved = Boolean(amSaveRes?.ok);
   } else if (action === 'save_sanction_messages') {
     const types = ['default', 'ban', 'tempban', 'softban', 'unban', 'kick', 'mute', 'tempmute', 'unmute', 'warn', 'jail', 'unjail'];
-    const pick = (type: string, slot: string) => String(form.get(`${type}__${slot}`) ?? '').trim().slice(0, 40) || null;
+    const pick = (type: string, slot: string) => {
+      const mode = String(form.get(`${type}__${slot}__mode`) ?? '');
+      if (mode === 'text') {
+        const body = String(form.get(`${type}__${slot}__text`) ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 1500);
+        return body ? `text:${body}` : null;
+      }
+      if (mode === 'default') return null;
+      return String(form.get(`${type}__${slot}`) ?? '').trim().slice(0, 40) || null;
+    };
     const rows = types.map((type) => ({ guild_id: id, type, dm_template: pick(type, 'dm'), reply_template: pick(type, 'reply'), log_template: pick(type, 'log') }));
     const filled = rows.filter((row) => row.dm_template || row.reply_template || row.log_template);
     const empty = rows.filter((row) => !filled.includes(row));
@@ -183,7 +242,7 @@ const MODERATION_SECTIONS = ['protection', 'silent-channels', 'warn-escalation',
 const shown = MODERATION_SECTIONS.includes(section) ? section : 'protection';
 const needs = (...sections: string[]) => sections.includes(shown);
 const when = <T,>(sections: string[], load: () => Promise<T>) => () => (needs(...sections) ? load() : Promise.resolve(null));
-const [guildInfo, automodRes, antinukeRes, casesRes, silentRes, escalationRes, rolesRes, channelsRes, stickyRolesRes, sanctionTemplatesRes, embedTemplatesRes, activeRes, statsRes] = await runBatched([
+const [guildInfo, automodRes, antinukeRes, casesRes, silentRes, escalationRes, rolesRes, channelsRes, stickyRolesRes, sanctionTemplatesRes, embedTemplatesRes, activeRes, statsRes, ag1ExtrasRes] = await runBatched([
   () => getGuildInfo(id, botToken),
   when(['protection'], () => fetch(`${apiUrl}/rest/v1/automod_config?guild_id=eq.${id}&select=*`, { headers: apiHeaders })),
   when(['protection'], () => fetch(`${apiUrl}/rest/v1/antinuke_config?guild_id=eq.${id}&select=*`, { headers: apiHeaders })),
@@ -197,6 +256,7 @@ const [guildInfo, automodRes, antinukeRes, casesRes, silentRes, escalationRes, r
   when(['sanction-messages'], () => fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&select=name&order=name.asc`, { headers: apiHeaders })),
   when(['active'], () => fetch(`${apiUrl}/rest/v1/mod_actions?guild_id=eq.${id}&active=eq.true&type=in.(ban,tempban,hardban,mute,tempmute,jail)&select=case_number,type,user_id,moderator_id,reason,created_at,expires_at&order=created_at.desc&limit=100`, { headers: apiHeaders })),
   when(['stats'], () => fetch(`${apiUrl}/rest/v1/mod_actions?guild_id=eq.${id}&created_at=gte.${new Date(Date.now() - 30 * 86_400_000).toISOString()}&select=type,source,moderator_id,created_at&order=created_at.desc&limit=10000`, { headers: apiHeaders })),
+  when(['protection'], () => fetch(`${apiUrl}/rest/v1/global_stats?id=eq.ag1_mod_extras:${id}&select=data`, { headers: apiHeaders })),
 ], 6);
 if (!guildInfo) return Astro.redirect('/dash/manage?error=bot_not_in_guild');
 
@@ -321,6 +381,18 @@ const escalationRules = rawEscalation.map((e: any) => ({
   warnCount: e.warn_count, action: e.action,
   durationMinutes: e.duration_ms ? Math.round(e.duration_ms / 60000) : null,
 }));
+
+const rawAg1ExtrasRow = ag1ExtrasRes?.ok ? (await ag1ExtrasRes.json().catch(() => []))[0]?.data : null;
+let parsedAg1Extras: any = {};
+try { parsedAg1Extras = typeof rawAg1ExtrasRow === 'string' ? JSON.parse(rawAg1ExtrasRow) : (rawAg1ExtrasRow ?? {}); } catch {}
+const ag1Extras = {
+  hideModInDm: Boolean(parsedAg1Extras?.hideModInDm),
+  hideModInReply: Boolean(parsedAg1Extras?.hideModInReply),
+  confirmRecentMinutes: Number(parsedAg1Extras?.confirmRecentMinutes ?? 0) || 0,
+  cmdLimitMax: Number(parsedAg1Extras?.cmdLimitMax ?? 0) || 0,
+  cmdLimitWindow: Number(parsedAg1Extras?.cmdLimitWindow ?? 60) || 60,
+  predefinedReasons: Array.isArray(parsedAg1Extras?.predefinedReasons) ? parsedAg1Extras.predefinedReasons : [],
+};
 ---
 <DashModeration
   user={session}
@@ -330,6 +402,7 @@ const escalationRules = rawEscalation.map((e: any) => ({
   automod={automod}
   antinuke={antinuke}
   stickyRolesEnabled={stickyRolesEnabled}
+  ag1Extras={ag1Extras}
   cases={cases}
   activeSanctions={activeSanctions}
   modStats={modStats}

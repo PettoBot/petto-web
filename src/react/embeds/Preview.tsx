@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { TemplateData } from './types';
 import { renderMessage, defaultContext } from '../../utils/discordPreview';
 import { t } from './t';
@@ -7,6 +8,12 @@ interface Props { data: TemplateData; cardImage?: string; cardPending?: boolean;
 // The same renderer the rest of the dashboard uses, so the builder shows variables filled in with
 // sample values, custom emojis, mentions and links the way the message will look in the channel.
 export default function Preview({ data, cardImage, cardPending, botName, botIcon, userName, userAvatarUrl, guildIconUrl, serverName }: Props) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const onUpdate = () => bump((n) => n + 1);
+    document.addEventListener('dgl:lookup-update', onUpdate);
+    return () => document.removeEventListener('dgl:lookup-update', onUpdate);
+  }, []);
   const html = renderMessage(
     {
       content: data.content,

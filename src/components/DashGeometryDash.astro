@@ -1,0 +1,691 @@
+---
+import { Icon } from 'astro-icon/components';
+import DashGuildLayout from './DashGuildLayout.astro';
+import DashFormKit from './DashFormKit.astro';
+import { getDashLang, makeT } from '../i18n/dash';
+
+const dashLang = getDashLang(Astro);
+const dt = makeT(dashLang);
+
+interface HardestEntry {
+  id: string;
+  level_id: number;
+  user_id: string;
+  gd_username: string;
+  progress_url: string | null;
+  screenshot_url: string | null;
+  level_name: string;
+  level_author: string;
+  difficulty: string;
+  stars: number;
+  aredl_rank: number | null;
+  submitted_at: number;
+  isUpdate?: boolean;
+}
+
+interface Props {
+  user: { username: string; avatar: string | null };
+  guildId: string;
+  guildName: string;
+  guildIcon: string;
+  tab: 'hardest' | 'notify';
+  hardest: {
+    channelId: string | null;
+    logChannelId: string | null;
+    topChannelId: string | null;
+    topMessageId: string | null;
+    entries: HardestEntry[];
+    pending: HardestEntry[];
+  };
+  notify: {
+    ratedChannelId: string | null;
+    ratedRoleId: string | null;
+    dailyChannelId: string | null;
+    dailyRoleId: string | null;
+    weeklyChannelId: string | null;
+    weeklyRoleId: string | null;
+    eventChannelId: string | null;
+    eventRoleId: string | null;
+    showBanner?: boolean;
+    showDescription?: boolean;
+    showButtons?: boolean;
+  };
+  channels: { id: string; name: string }[];
+  roles: { id: string; name: string }[];
+  ready: boolean;
+  saved: boolean;
+  noticeMsg?: string | null;
+  errorMsg?: string | null;
+}
+
+const { user, guildId, guildName, guildIcon, tab, hardest, notify, channels, roles, ready, saved, noticeMsg, errorMsg } = Astro.props;
+
+const DIFF_ORDER: Record<string, number> = {
+  'Extreme Demon': 0,
+  'Insane Demon': 1,
+  'Hard Demon': 2,
+  'Medium Demon': 3,
+  'Easy Demon': 4,
+};
+
+const sortedEntries = [...(hardest.entries ?? [])].sort((a, b) => {
+  const da = DIFF_ORDER[a.difficulty] ?? 99;
+  const db = DIFF_ORDER[b.difficulty] ?? 99;
+  if (da !== db) return da - db;
+  if (a.aredl_rank != null && b.aredl_rank != null) return a.aredl_rank - b.aredl_rank;
+  if (a.aredl_rank != null) return -1;
+  if (b.aredl_rank != null) return 1;
+  return (b.submitted_at ?? 0) - (a.submitted_at ?? 0);
+});
+
+const pendingList = [...(hardest.pending ?? [])].sort((a, b) => (b.submitted_at ?? 0) - (a.submitted_at ?? 0));
+
+const diffCounts = {
+  'Extreme Demon': sortedEntries.filter((e) => e.difficulty === 'Extreme Demon').length,
+  'Insane Demon': sortedEntries.filter((e) => e.difficulty === 'Insane Demon').length,
+  'Hard Demon': sortedEntries.filter((e) => e.difficulty === 'Hard Demon').length,
+  'Medium Demon': sortedEntries.filter((e) => e.difficulty === 'Medium Demon').length,
+  'Easy Demon': sortedEntries.filter((e) => e.difficulty === 'Easy Demon').length,
+};
+
+const diffClass = (diff: string) => {
+  if (diff === 'Extreme Demon') return 'gd-diff-extreme';
+  if (diff === 'Insane Demon') return 'gd-diff-insane';
+  if (diff === 'Hard Demon') return 'gd-diff-hard';
+  if (diff === 'Medium Demon') return 'gd-diff-medium';
+  return 'gd-diff-easy';
+};
+
+const channelName = (chId: string | null) => {
+  if (!chId) return null;
+  return channels.find((c) => c.id === chId)?.name ?? chId;
+};
+
+const notifyCards = [
+  {
+    key: 'rated',
+    title: 'Rated Levels',
+    desc: 'Aviso automático cada vez que RobTop califica un nuevo nivel.',
+    img: '/assets/gd/rated.png',
+    ch: notify.ratedChannelId ?? '',
+    role: notify.ratedRoleId ?? '',
+  },
+  {
+    key: 'daily',
+    title: 'Daily Level',
+    desc: 'Publica la tarjeta con banner del nuevo Daily Level cada día.',
+    img: '/assets/gd/daily.png',
+    ch: notify.dailyChannelId ?? '',
+    role: notify.dailyRoleId ?? '',
+  },
+  {
+    key: 'weekly',
+    title: 'Weekly Demon',
+    desc: 'Publica el Weekly Demon semanal apenas cambia en los servidores.',
+    img: '/assets/gd/weekly.png',
+    ch: notify.weeklyChannelId ?? '',
+    role: notify.weeklyRoleId ?? '',
+  },
+  {
+    key: 'event',
+    title: 'Event Level',
+    desc: 'Notifica al instante cuando sale un nuevo Event Level oficial.',
+    img: '/assets/gd/event.png',
+    ch: notify.eventChannelId ?? '',
+    role: notify.eventRoleId ?? '',
+  },
+];
+---
+
+<DashGuildLayout guildId={guildId} guildName={guildName} guildIcon={guildIcon} user={user} active="geometry-dash" pageTitle="Geometry Dash">
+  <DashFormKit />
+  <div class="gd-head">
+    <div>
+      <h1>Geometry Dash</h1>
+      <p class="gd-sub">Gestiona la Hardest List de tu comunidad y las alertas automáticas de niveles (Motor GP1).</p>
+    </div>
+    <div class="gd-tabs" role="tablist">
+      <a href={`/dash/guild/${guildId}/geometry-dash?tab=hardest`} class={`gd-tab${tab === 'hardest' ? ' is-active' : ''}`} role="tab" aria-selected={tab === 'hardest'}>
+        <Icon name="ph:trophy-fill" width="15" height="15" />
+        <span>Hardest List</span>
+        <em class="gd-pill">{sortedEntries.length}</em>
+      </a>
+      <a href={`/dash/guild/${guildId}/geometry-dash?tab=notify`} class={`gd-tab${tab === 'notify' ? ' is-active' : ''}`} role="tab" aria-selected={tab === 'notify'}>
+        <Icon name="ph:bell-ringing-fill" width="15" height="15" />
+        <span>Alertas GD</span>
+      </a>
+    </div>
+  </div>
+
+  {saved && <div class="dfx-flash"><Icon name="ph:check-circle-fill" width="15" height="15" />{noticeMsg || dt('Saved.')}</div>}
+  {errorMsg && <div class="dfx-flash dfx-warn"><Icon name="ph:warning-fill" width="15" height="15" />{errorMsg}</div>}
+  {!ready && !errorMsg && <div class="dfx-flash dfx-warn"><Icon name="ph:warning-fill" width="15" height="15" />Las tablas de Geometry Dash aún no están creadas en la base de datos. Actualiza el bot para activar este panel.</div>}
+
+  {tab === 'hardest' ? (
+    <div class="gd-stack">
+      {/* KPI summary cards */}
+      <div class="gd-kpis">
+        <div class="gd-kpi">
+          <span class="gd-kpi-label"><Icon name="ph:trophy-fill" width="14" height="14" /> Récords aprobados</span>
+          <strong class="gd-kpi-val">{sortedEntries.length}</strong>
+          <span class="gd-kpi-sub">{diffCounts['Extreme Demon']} Extreme · {diffCounts['Insane Demon']} Insane</span>
+        </div>
+        <div class={`gd-kpi${pendingList.length > 0 ? ' is-alert' : ''}`}>
+          <span class="gd-kpi-label"><Icon name="ph:tray-fill" width="14" height="14" /> Pendientes de revisión</span>
+          <strong class="gd-kpi-val">{pendingList.length}</strong>
+          <span class="gd-kpi-sub">{hardest.logChannelId ? `Revisión en #${channelName(hardest.logChannelId)}` : 'Aprobación automática activa'}</span>
+        </div>
+        <div class="gd-kpi">
+          <span class="gd-kpi-label"><Icon name="ph:push-pin-fill" width="14" height="14" /> Mensaje fijado del Top</span>
+          <strong class="gd-kpi-val gd-kpi-sm">{hardest.topMessageId ? 'Activo' : 'Sin fijar'}</strong>
+          <span class="gd-kpi-sub">{hardest.topChannelId ? `#${channelName(hardest.topChannelId)}` : 'Usa /hardest topmsg en Discord'}</span>
+        </div>
+      </div>
+
+      {/* Pending review queue (approve/reject directly from web) */}
+      {pendingList.length > 0 && (
+        <section class="dfx-sec gd-pending-sec">
+          <div class="dfx-sec-head">
+            <h2>Solicitudes pendientes ({pendingList.length})</h2>
+            <p>Aprueba o rechaza los envíos directamente desde la web. Al aprobar, se añaden al instante a la Hardest List.</p>
+          </div>
+          <div class="gd-pending-list">
+            {pendingList.map((p) => (
+              <div class="gd-pending-card">
+                <div class="gd-pending-info">
+                  <div class="gd-pending-top">
+                    <span class={`gd-diff ${diffClass(p.difficulty)}`}>{p.difficulty}</span>
+                    {p.isUpdate && <span class="gd-tag-upd">Actualización</span>}
+                    <strong>{p.level_name}</strong>
+                    <span class="gd-muted">por {p.level_author} · ID <code>{p.level_id}</code></span>
+                  </div>
+                  <div class="gd-pending-meta">
+                    <span>Jugador: <b>{p.gd_username}</b> (<code>{p.user_id}</code>)</span>
+                    {p.aredl_rank && <span>· <b>#{p.aredl_rank} AREDL</b></span>}
+                    {p.progress_url && <span>· <a href={p.progress_url} target="_blank" rel="noopener noreferrer">Ver video</a></span>}
+                    {p.screenshot_url && <span>· <a href={p.screenshot_url} target="_blank" rel="noopener noreferrer">Captura</a></span>}
+                  </div>
+                </div>
+                <div class="gd-pending-acts">
+                  <form method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`}>
+                    <input type="hidden" name="action" value="approve_pending" />
+                    <input type="hidden" name="pending_id" value={p.id} />
+                    <button type="submit" class="gd-btn-ok" disabled={!ready}><Icon name="ph:check-bold" width="13" height="13" /> Aprobar</button>
+                  </form>
+                  <form method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`}>
+                    <input type="hidden" name="action" value="reject_pending" />
+                    <input type="hidden" name="pending_id" value={p.id} />
+                    <button type="submit" class="gd-btn-no" disabled={!ready}><Icon name="ph:x-bold" width="13" height="13" /> Rechazar</button>
+                  </form>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Channel config + entries table */}
+      <form method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`} class="dfx-form">
+        <input type="hidden" name="action" value="save_hardest" />
+
+        <section class="dfx-sec">
+          <div class="dfx-sec-head">
+            <h2>Configuración de canales</h2>
+            <p>Elige el canal del mensaje fijado del Top, el canal de anuncios aprobados y el de revisión del staff.</p>
+          </div>
+          <div class="dfx-grid dfx-grid-3">
+            <div class="dfx-field">
+              <label for="gd-top-ch">Canal del Top Hardest List</label>
+              <select id="gd-top-ch" name="top_channel_id">
+                <option value="">Ninguno</option>
+                {channels.map((ch) => <option value={ch.id} selected={ch.id === (hardest.topChannelId ?? '')}>#{ch.name}</option>)}
+              </select>
+              <span class="dfx-hint">Dónde se muestra el mensaje interactivo del ranking (<code>/hardest topmsg</code>).</span>
+            </div>
+            <div class="dfx-field">
+              <label for="gd-ch">Canal de anuncios aprobados</label>
+              <select id="gd-ch" name="channel_id">
+                <option value="">Ninguno (no anunciar)</option>
+                {channels.map((ch) => <option value={ch.id} selected={ch.id === (hardest.channelId ?? '')}>#{ch.name}</option>)}
+              </select>
+              <span class="dfx-hint">Publica la tarjeta con banner al aprobar un récord (<code>/hardest canal</code>).</span>
+            </div>
+            <div class="dfx-field">
+              <label for="gd-log">Canal de revisiones del staff</label>
+              <select id="gd-log" name="log_channel_id">
+                <option value="">Ninguno (aprobación automática)</option>
+                {channels.map((ch) => <option value={ch.id} selected={ch.id === (hardest.logChannelId ?? '')}>#{ch.name}</option>)}
+              </select>
+              <span class="dfx-hint">Si eliges uno, los envíos esperan aprobación del staff (<code>/hardest log</code>).</span>
+            </div>
+          </div>
+
+          <div class="gd-top-actions">
+            <button type="submit" name="action" value="publish_top" class="btn btn-accent btn-sm" disabled={!ready}>
+              <Icon name="ph:push-pin-fill" width="13" height="13" />
+              <span>{hardest.topMessageId ? 'Actualizar mensaje del Top en Discord' : 'Publicar Top en Discord ahora'}</span>
+            </button>
+            <div class="gd-cmd-bar">
+              <span><Icon name="ph:terminal-window-fill" width="14" height="14" /> Comandos:</span>
+              <code>/hardest enviar</code>
+              <code>/hardest update</code>
+              <code>/hardest topmsg</code>
+            </div>
+          </div>
+        </section>
+
+        <section class="dfx-sec">
+          <div class="dfx-sec-head gd-sec-row">
+            <div>
+              <h2>Récords de la Hardest List ({sortedEntries.length})</h2>
+              <p>Filtra por dificultad, busca por jugador o nivel, edita el rank AREDL o elimina entradas.</p>
+            </div>
+            {sortedEntries.length > 0 && (
+              <button type="submit" form="gd-reset-form" class="btn btn-ghost btn-sm gd-danger-btn" disabled={!ready}>
+                <Icon name="ph:trash-fill" width="14" height="14" />
+                <span>Vaciar lista</span>
+              </button>
+            )}
+          </div>
+
+          {sortedEntries.length > 0 && (
+            <div class="gd-toolbar">
+              <label class="gd-search">
+                <Icon name="ph:magnifying-glass" width="15" height="15" />
+                <input type="search" id="gd-entry-search" placeholder="Buscar nivel, autor, jugador o ID..." autocomplete="off" />
+              </label>
+              <div class="gd-filter-pills" id="gd-diff-filters">
+                <button type="button" class="gd-fpill is-on" data-diff="all">Todos ({sortedEntries.length})</button>
+                <button type="button" class="gd-fpill" data-diff="Extreme Demon">Extreme ({diffCounts['Extreme Demon']})</button>
+                <button type="button" class="gd-fpill" data-diff="Insane Demon">Insane ({diffCounts['Insane Demon']})</button>
+                <button type="button" class="gd-fpill" data-diff="Hard Demon">Hard ({diffCounts['Hard Demon']})</button>
+                <button type="button" class="gd-fpill" data-diff="Medium Demon">Medium ({diffCounts['Medium Demon']})</button>
+                <button type="button" class="gd-fpill" data-diff="Easy Demon">Easy ({diffCounts['Easy Demon']})</button>
+              </div>
+            </div>
+          )}
+
+          {sortedEntries.length === 0 ? (
+            <div class="gd-empty">
+              <Icon name="ph:trophy-fill" width="26" height="26" />
+              <p>Todavía no hay récords en la Hardest List de este servidor.</p>
+              <span>Los miembros pueden enviar su nivel con <code>/hardest enviar</code> o puedes añadir uno manualmente abajo.</span>
+            </div>
+          ) : (
+            <div class="gd-table-wrap">
+              <table class="gd-table" id="gd-entries-table">
+                <thead>
+                  <tr>
+                    <th class="gd-th-pos">#</th>
+                    <th>Nivel</th>
+                    <th>Jugador</th>
+                    <th>Dificultad</th>
+                    <th>Rank AREDL</th>
+                    <th>Pruebas</th>
+                    <th class="gd-th-act">Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedEntries.map((e, idx) => (
+                    <tr data-diff={e.difficulty} data-search={`${e.level_name} ${e.level_author} ${e.gd_username} ${e.level_id} ${e.user_id}`.toLowerCase()}>
+                      <td class="gd-td-pos">#{idx + 1}</td>
+                      <td>
+                        <div class="gd-lv-name">{e.level_name}</div>
+                        <div class="gd-lv-meta">por {e.level_author} · ID <code>{e.level_id}</code></div>
+                      </td>
+                      <td>
+                        <div class="gd-lv-name">{e.gd_username || '—'}</div>
+                        <div class="gd-lv-meta"><code>{e.user_id}</code></div>
+                      </td>
+                      <td><span class={`gd-diff ${diffClass(e.difficulty)}`}>{e.difficulty}</span></td>
+                      <td>
+                        <input
+                          type="number"
+                          name={`rank_${e.id}`}
+                          value={e.aredl_rank ?? ''}
+                          min="1"
+                          max="100000"
+                          placeholder="—"
+                          class="gd-rank-input"
+                          aria-label={`Rank AREDL para ${e.level_name}`}
+                        />
+                      </td>
+                      <td class="gd-links">
+                        {e.progress_url ? <a href={e.progress_url} target="_blank" rel="noopener noreferrer">Video</a> : <span class="gd-muted">—</span>}
+                        {e.screenshot_url && <> · <a href={e.screenshot_url} target="_blank" rel="noopener noreferrer">Captura</a></>}
+                      </td>
+                      <td class="gd-th-act">
+                        <button
+                          type="submit"
+                          form={`del-${e.id}`}
+                          class="gd-del-btn"
+                          title="Eliminar entrada"
+                        >
+                          <Icon name="ph:trash-fill" width="14" height="14" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div class="dfx-foot">
+            <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>{dt('Save changes')}</button>
+          </div>
+        </section>
+      </form>
+
+      {/* Add entry manually */}
+      <section class="dfx-sec">
+        <div class="dfx-sec-head">
+          <h2>Gestión manual</h2>
+          <p>Añade un récord directamente a la tabla sin pasar por la cola de revisión.</p>
+        </div>
+        <details class="dfx-acc">
+          <summary>
+            <span class="dfx-acc-title">
+              <b>Añadir récord manualmente</b>
+              <em>Registra un nivel en la Hardest List directo desde el panel.</em>
+            </span>
+            <Icon name="ph:caret-down-bold" class="dfx-caret" width="14" height="14" />
+          </summary>
+          <div class="dfx-acc-body">
+            <form method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`} class="dfx-form" data-no-savebar>
+              <input type="hidden" name="action" value="add_entry" />
+              <div class="dfx-grid dfx-grid-3">
+                <div class="dfx-field">
+                  <label>ID del nivel *</label>
+                  <input type="number" name="new_level_id" placeholder="Ej: 59626284" required min="1" />
+                </div>
+                <div class="dfx-field">
+                  <label>Nombre del nivel *</label>
+                  <input type="text" name="new_level_name" placeholder="Ej: Future Funk II" required maxlength="80" />
+                </div>
+                <div class="dfx-field">
+                  <label>Creador del nivel</label>
+                  <input type="text" name="new_level_author" placeholder="Ej: JonathanGD" maxlength="50" />
+                </div>
+              </div>
+              <div class="dfx-grid dfx-grid-3">
+                <div class="dfx-field">
+                  <label>Usuario de Geometry Dash *</label>
+                  <input type="text" name="new_gd_username" placeholder="Ej: MrLiancito" required maxlength="50" />
+                </div>
+                <div class="dfx-field">
+                  <label>Dificultad</label>
+                  <select name="new_difficulty">
+                    <option value="Extreme Demon">Extreme Demon</option>
+                    <option value="Insane Demon">Insane Demon</option>
+                    <option value="Hard Demon">Hard Demon</option>
+                    <option value="Medium Demon">Medium Demon</option>
+                    <option value="Easy Demon">Easy Demon</option>
+                  </select>
+                </div>
+                <div class="dfx-field">
+                  <label>Rank AREDL (opcional)</label>
+                  <input type="number" name="new_aredl_rank" placeholder="Ej: 150" min="1" max="100000" />
+                </div>
+              </div>
+              <div class="dfx-grid dfx-grid-2">
+                <div class="dfx-field">
+                  <label>ID de Discord del jugador (opcional)</label>
+                  <input type="text" name="new_user_id" placeholder="Por defecto tu propio ID" maxlength="25" />
+                </div>
+                <div class="dfx-field">
+                  <label>Enlace de video / prueba (opcional)</label>
+                  <input type="url" name="new_progress_url" placeholder="https://youtu.be/..." maxlength="220" />
+                </div>
+              </div>
+              <div class="gd-actions">
+                <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>
+                  <Icon name="ph:plus-bold" width="13" height="13" />
+                  <span>Añadir récord</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </section>
+
+      {sortedEntries.map((e) => (
+        <form id={`del-${e.id}`} method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`} style="display:none">
+          <input type="hidden" name="action" value="delete_entry" />
+          <input type="hidden" name="entry_id" value={e.id} />
+        </form>
+      ))}
+      <form id="gd-reset-form" method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=hardest`} style="display:none" onsubmit="return confirm('¿Seguro que quieres borrar todas las entradas de la Hardest List?');">
+        <input type="hidden" name="action" value="reset_entries" />
+      </form>
+    </div>
+  ) : (
+    <form method="POST" action={`/dash/guild/${guildId}/geometry-dash?tab=notify`} class="dfx-form gd-stack">
+      <input type="hidden" name="action" value="save_notify" />
+      <section class="dfx-sec">
+        <div class="dfx-sec-head">
+          <h2>Alertas automáticas de Geometry Dash</h2>
+          <p>Petto vigila los servidores de RobTop cada 60 segundos y envía una tarjeta con banner automáticamente.</p>
+        </div>
+
+        <div class="gd-notify-grid">
+          {notifyCards.map((c) => {
+            const active = Boolean(c.ch);
+            return (
+              <div class="gd-ncard" data-gd-card>
+                <div class="gd-ncard-head">
+                  <div class="gd-ncard-title">
+                    <img src={c.img} alt={c.title} class="gd-ncard-img" width="32" height="32" />
+                    <div>
+                      <b>{c.title}</b>
+                      <p>{c.desc}</p>
+                    </div>
+                  </div>
+                  <input type="checkbox" class="dfx-t" name={`${c.key}_enabled`} data-gd-toggle checked={active} aria-label={`Activar ${c.title}`} />
+                </div>
+                <div class="gd-ncard-fields">
+                  <div class="dfx-field">
+                    <label>Canal de publicación</label>
+                    <select name={`${c.key}_channel_id`} data-gd-channel>
+                      <option value="">Selecciona un canal</option>
+                      {channels.map((ch) => <option value={ch.id} selected={ch.id === c.ch}>#{ch.name}</option>)}
+                    </select>
+                  </div>
+                  <div class="dfx-field">
+                    <label>Rol a mencionar (opcional)</label>
+                    <select name={`${c.key}_role_id`}>
+                      <option value="">Sin mención</option>
+                      {roles.map((r) => <option value={r.id} selected={r.id === c.role}>@{r.name}</option>)}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div class="gd-style-box">
+          <div class="gd-style-head">
+            <h3>Diseño de la tarjeta</h3>
+            <p>Personaliza qué elementos aparecen en cada notificación automática (estilo Rateon).</p>
+          </div>
+          <label class="dfx-switch">
+            <span>
+              <b>Banner con miniatura del nivel (1000×260)</b>
+              <em>Muestra la miniatura y carita de dificultad arriba junto al icono del creador; si se apaga, usa solo el icono de dificultad a la derecha.</em>
+            </span>
+            <input type="checkbox" class="dfx-t" name="show_banner" checked={notify.showBanner !== false} />
+          </label>
+          <label class="dfx-switch">
+            <span>
+              <b>Botones interactivos (Profile y Comments)</b>
+              <em>Añade botones debajo de la alerta para abrir el perfil del creador o los comentarios del nivel.</em>
+            </span>
+            <input type="checkbox" class="dfx-t" name="show_buttons" checked={Boolean(notify.showButtons)} />
+          </label>
+          <label class="dfx-switch">
+            <span>
+              <b>Mostrar descripción del nivel</b>
+              <em>Incluye la descripción escrita por el creador debajo del título del nivel.</em>
+            </span>
+            <input type="checkbox" class="dfx-t" name="show_description" checked={Boolean(notify.showDescription)} />
+          </label>
+        </div>
+
+        <div class="dfx-foot">
+          <button type="submit" class="btn btn-accent btn-sm" disabled={!ready}>{dt('Save changes')}</button>
+        </div>
+      </section>
+    </form>
+  )}
+</DashGuildLayout>
+
+<style>
+  .gd-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  .gd-head h1 { margin: 0; }
+  .gd-sub { margin: 4px 0 0; color: var(--muted, #9aa0ad); font-size: 0.92rem; }
+  .gd-tabs { display: inline-flex; gap: 6px; padding: 4px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); }
+  .gd-tab { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 9px; font-size: 0.88rem; font-weight: 600; color: var(--muted, #a1a7b5); text-decoration: none; transition: background .15s, color .15s; }
+  .gd-tab:hover { color: var(--text, #fff); background: rgba(255,255,255,.05); }
+  .gd-tab.is-active { background: rgba(255,145,194,.16); color: #ffd7ea; }
+  .gd-pill { font-style: normal; font-size: 0.75rem; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,.1); }
+
+  .gd-stack { display: flex; flex-direction: column; gap: 16px; }
+  .gd-muted { color: var(--muted, #8f96a6); }
+  .gd-sec-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+
+  /* KPI cards */
+  .gd-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 780px) { .gd-kpis { grid-template-columns: 1fr; } }
+  .gd-kpi { padding: 14px 16px; border-radius: 14px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 4px; }
+  .gd-kpi.is-alert { border-color: rgba(250,166,26,.35); background: rgba(250,166,26,.05); }
+  .gd-kpi-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 600; color: var(--muted, #9aa0ad); text-transform: uppercase; letter-spacing: .04em; }
+  .gd-kpi-val { font-size: 1.55rem; line-height: 1.15; font-weight: 800; color: var(--text, #f5f7fb); }
+  .gd-kpi-sm { font-size: 1.25rem; }
+  .gd-kpi-sub { font-size: 0.8rem; color: var(--muted, #8f96a6); }
+
+  /* Pending queue */
+  .gd-pending-list { display: flex; flex-direction: column; gap: 10px; }
+  .gd-pending-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08); }
+  .gd-pending-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .gd-pending-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.9rem; }
+  .gd-pending-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.82rem; color: var(--muted, #9aa0ad); }
+  .gd-pending-meta a { color: #ff91c2; text-decoration: none; font-weight: 600; }
+  .gd-pending-meta a:hover { text-decoration: underline; }
+  .gd-tag-upd { font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(88,101,242,.2); color: #a7b1ff; }
+  .gd-pending-acts { display: flex; gap: 8px; }
+  .gd-btn-ok, .gd-btn-no { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+  .gd-btn-ok { background: rgba(67,181,129,.18); border-color: rgba(67,181,129,.35); color: #9cf0c5; }
+  .gd-btn-ok:hover { background: rgba(67,181,129,.3); }
+  .gd-btn-no { background: rgba(237,66,69,.15); border-color: rgba(237,66,69,.32); color: #ff9c9e; }
+  .gd-btn-no:hover { background: rgba(237,66,69,.28); }
+
+  /* Quick commands bar */
+  .gd-top-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+  .gd-cmd-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.07); font-size: 0.82rem; color: var(--muted, #9aa0ad); }
+  .gd-cmd-bar span { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+  .gd-cmd-bar code { padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.06); color: var(--text, #e6e8ef); font-size: 0.8rem; }
+
+  /* Search & filter toolbar */
+  .gd-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .gd-search { display: flex; align-items: center; gap: 8px; padding: 0 11px; height: 36px; min-width: 240px; flex: 1; max-width: 340px; border-radius: 10px; border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.22); color: var(--muted, #9aa0ad); }
+  .gd-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text, #fff); font: inherit; font-size: 0.86rem; }
+  .gd-filter-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .gd-fpill { padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.03); color: var(--muted, #a1a7b5); font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+  .gd-fpill:hover { color: #fff; background: rgba(255,255,255,.07); }
+  .gd-fpill.is-on { background: rgba(255,145,194,.16); border-color: rgba(255,145,194,.35); color: #ffd7ea; }
+
+  .gd-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 36px 16px; text-align: center; color: var(--muted, #9aa0ad); border: 1px dashed rgba(255,255,255,.12); border-radius: 12px; }
+  .gd-empty p { margin: 0; font-weight: 600; color: var(--text, #e6e8ef); }
+  .gd-empty span { font-size: 0.86rem; }
+
+  .gd-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid rgba(255,255,255,.08); }
+  .gd-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .gd-table th { text-align: left; padding: 10px 12px; font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #9aa0ad); background: rgba(255,255,255,.03); border-bottom: 1px solid rgba(255,255,255,.08); }
+  .gd-table td { padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,.05); vertical-align: middle; }
+  .gd-table tr:last-child td { border-bottom: none; }
+  .gd-th-pos, .gd-td-pos { width: 44px; font-weight: 700; color: var(--muted, #8f96a6); }
+  .gd-lv-name { font-weight: 600; color: var(--text, #f0f2f7); }
+  .gd-lv-meta { font-size: 0.78rem; color: var(--muted, #8f96a6); margin-top: 2px; }
+  .gd-th-act { text-align: right; width: 64px; }
+
+  .gd-diff { display: inline-flex; padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; white-space: nowrap; }
+  .gd-diff-extreme { background: rgba(235,69,158,.18); color: #ff8dc7; border: 1px solid rgba(235,69,158,.35); }
+  .gd-diff-insane { background: rgba(237,66,69,.16); color: #ff9496; border: 1px solid rgba(237,66,69,.32); }
+  .gd-diff-hard { background: rgba(242,101,34,.16); color: #ffb38a; border: 1px solid rgba(242,101,34,.32); }
+  .gd-diff-medium { background: rgba(155,89,182,.18); color: #d7a6f0; border: 1px solid rgba(155,89,182,.35); }
+  .gd-diff-easy { background: rgba(88,101,242,.18); color: #a7b1ff; border: 1px solid rgba(88,101,242,.35); }
+
+  .gd-rank-input { width: 88px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.22); color: inherit; font-size: 0.86rem; }
+  .gd-links a { color: #ff91c2; text-decoration: none; font-weight: 600; }
+  .gd-links a:hover { text-decoration: underline; }
+  .gd-del-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(237,66,69,.28); background: rgba(237,66,69,.12); color: #ff8c8e; cursor: pointer; transition: background .15s; }
+  .gd-del-btn:hover { background: rgba(237,66,69,.26); }
+
+  .gd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+  .gd-danger-btn { color: #ff9496 !important; border-color: rgba(237,66,69,.3) !important; }
+
+  .gd-notify-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 780px) { .gd-notify-grid { grid-template-columns: 1fr; } }
+  .gd-ncard { padding: 16px; border-radius: 14px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 14px; }
+  .gd-ncard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .gd-ncard-title { display: flex; align-items: flex-start; gap: 11px; }
+  .gd-ncard-img { width: 32px; height: 32px; object-fit: contain; flex-shrink: 0; margin-top: 1px; filter: drop-shadow(0 2px 6px rgba(0,0,0,.35)); }
+  .gd-ncard-title b { display: block; font-size: 0.96rem; }
+  .gd-ncard-title p { margin: 3px 0 0; font-size: 0.82rem; color: var(--muted, #9aa0ad); line-height: 1.35; }
+  .gd-ncard-fields { display: grid; grid-template-columns: 1fr; gap: 10px; }
+
+  .gd-style-box { margin-top: 18px; padding: 16px; border-radius: 14px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 12px; }
+  .gd-style-head h3 { margin: 0; font-size: 0.96rem; }
+  .gd-style-head p { margin: 3px 0 0; font-size: 0.82rem; color: var(--muted, #9aa0ad); }
+</style>
+
+<script is:inline>
+  (function () {
+    function wireGdPanel() {
+      // Auto-toggle alert switches when a channel is picked
+      document.querySelectorAll('[data-gd-card]').forEach(function (card) {
+        if (card.dataset.gdWired) return;
+        card.dataset.gdWired = '1';
+        var toggle = card.querySelector('[data-gd-toggle]');
+        var select = card.querySelector('[data-gd-channel]');
+        if (!toggle || !select) return;
+        select.addEventListener('change', function () {
+          toggle.checked = Boolean(select.value);
+          toggle.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      });
+
+      // Live search + difficulty filter on Hardest List table
+      var table = document.getElementById('gd-entries-table');
+      var search = document.getElementById('gd-entry-search');
+      var pillsWrap = document.getElementById('gd-diff-filters');
+      if (table && !table.dataset.gdFilterWired) {
+        table.dataset.gdFilterWired = '1';
+        var activeDiff = 'all';
+        var rows = Array.prototype.slice.call(table.querySelectorAll('tbody tr'));
+        var apply = function () {
+          var q = (search && search.value ? search.value.trim().toLowerCase() : '');
+          rows.forEach(function (tr) {
+            var okDiff = activeDiff === 'all' || tr.dataset.diff === activeDiff;
+            var okQ = !q || (tr.dataset.search || '').indexOf(q) !== -1;
+            tr.style.display = okDiff && okQ ? '' : 'none';
+          });
+        };
+        if (search) search.addEventListener('input', apply);
+        if (pillsWrap) {
+          pillsWrap.querySelectorAll('.gd-fpill').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              activeDiff = btn.dataset.diff || 'all';
+              pillsWrap.querySelectorAll('.gd-fpill').forEach(function (b) { b.classList.toggle('is-on', b === btn); });
+              apply();
+            });
+          });
+        }
+      }
+    }
+    wireGdPanel();
+    document.addEventListener('astro:page-load', wireGdPanel);
+    document.addEventListener('dash:navigated', wireGdPanel);
+  })();
+</script>

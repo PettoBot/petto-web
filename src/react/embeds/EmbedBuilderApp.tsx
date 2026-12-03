@@ -30,6 +30,7 @@ interface Props {
   initialTemplateNames: string[];
   initialSelected: string;
   channels: { id: string; name: string; category?: string; position?: number }[];
+  ticketCategories?: { key: string; name: string; emoji?: string | null }[];
   generatorUrl: string;
   serverName: string;
   variableGroups?: { label: string; vars: { tok: string; desc: string }[] }[] | null;
@@ -55,7 +56,7 @@ async function api(guildId: string, apiPath: string, path: string, init?: Reques
 const STYLE_LABELS: Record<string, string> = { blurple: 'Blurple', green: 'Green', grey: 'Grey', red: 'Red' };
 const DIRECT_MODE = '__direct__';
 
-export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, initialTemplateNames, initialSelected, channels, generatorUrl, serverName, variableGroups, apiPath = 'embeds-api', maxEmbeds = 10, allowTestSend = true, allowButtonEmoji = true, maxTemplates, testSendNote }: Props) {
+export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, userAvatarUrl, decorationUrl, nameplateUrl, guildIconUrl, initialTemplateNames, initialSelected, channels, ticketCategories = [], generatorUrl, serverName, variableGroups, apiPath = 'embeds-api', maxEmbeds = 10, allowTestSend = true, allowButtonEmoji = true, maxTemplates, testSendNote }: Props) {
   const [names, setNames] = useState(initialTemplateNames);
   const [selected, setSelected] = useState(initialSelected);
   const isDirect = selected === DIRECT_MODE;
@@ -126,8 +127,8 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
       setNewOpen(false);
       return;
     }
-    // Immediately switch to loading skeleton if not cached so the previous template's preview never lingers.
-    if (!cache.current[name]) setLoading(true);
+    // Always show the skeleton transition when switching templates so the previous template never jumps/lingers in-place.
+    setLoading(true);
     setSelected(name);
     remember('selected', name);
     if (apiPath === 'embeds-api') { try { const url = new URL(window.location.href); url.searchParams.set('name', name); window.history.replaceState(window.history.state, '', url); } catch { /* the address is a convenience */ } }
@@ -142,17 +143,20 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
     const cached = cache.current[selected];
     const wanted = Number(recall(`embed:${selected}`) ?? 0) || 0;
     setLoadError(false);
+    let current = true;
+    let skeletonTimer = 0;
     if (cached) {
       setData(cached);
       savedData.current = cached;
       setDirty(false);
-      setLoading(false);
+      setLoading(true);
       setActiveEmbed(Math.max(0, Math.min(wanted, Math.max(0, cached.embeds.length - 1))));
+      // Brief skeleton transition so switching between cached templates feels smooth and mounts fresh inputs.
+      skeletonTimer = window.setTimeout(() => { if (current) setLoading(false); }, 170);
     } else {
       setLoading(true);
       setActiveEmbed(0);
     }
-    let current = true;
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 10_000);
     api(guildId, apiPath, `?name=${encodeURIComponent(selected)}`, { signal: controller.signal })
@@ -173,9 +177,9 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
       .catch(() => { if (current && !cached) setLoadError(true); })
       .finally(() => {
         window.clearTimeout(timeout);
-        if (current) setLoading(false);
+        if (current && !skeletonTimer) setLoading(false);
       });
-    return () => { current = false; window.clearTimeout(timeout); controller.abort(); };
+    return () => { current = false; window.clearTimeout(skeletonTimer); window.clearTimeout(timeout); controller.abort(); };
   }, [selected, guildId, apiPath, loadRetry]);
 
   // Back on the page (a reload, a visit from another page): the template the person had open, unless the address names one.
@@ -281,7 +285,8 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
     setSaving(false);
     if (!res) { notify(t("Couldn't save, try again."), 'error'); return false; }
     const failure = res.ok ? null : await res.json().catch(() => null);
-    notify(res.ok ? t('Saved.') : failure?.error ? t(failure.error) : t("Couldn't save, try again."), res.ok ? 'ok' : 'error');
+    if (!res.ok) notify(failure?.error ? t(failure.error) : t("Couldn't save, try again."), 'error');
+    else if (!(window as unknown as { dglDirty?: unknown }).dglDirty) notify(t('Saved.'), 'ok');
     if (res.ok) { setDirty(false); savedData.current = data; cache.current[selected] = data; }
     return res.ok;
   }
@@ -541,7 +546,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
                   <div className="v2e-starters">
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => { void ask(t('Replace this design with the Petto quest alert design?'), { tone: 'neutral', confirm: t('Replace') }).then((ok) => { if (ok) update({ v2: questStarterV2() }); }); }}>{t('Use the quest alert design')}</button>
                   </div>
-                  <V2Editor doc={data.v2} names={names} onChange={(v2) => update({ v2 })} />
+                  <V2Editor doc={data.v2} names={names} ticketCategories={ticketCategories} onChange={(v2) => update({ v2 })} />
                 </Section>
                 {cardField}
                 {reactionsField}
@@ -552,7 +557,6 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
                   <div className="ebr-field">
                     <label>{t('Message content')}</label>
                     <GrowField ref={contentRef} data-ac="" rows={3} maxLength={2000} counter value={data.content} onChange={(v) => update({ content: v })} />
-                    <FormatToolbar targetRef={contentRef} variables={variableGroups} onChange={(v) => update({ content: v })} />
                     <SilentHint />
                   </div>
                 </Section>
@@ -579,13 +583,12 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
                         <div className="ebr-field">
                           <label>{t('Description')}</label>
                           <GrowField ref={descRef} data-ac="" rows={4} maxLength={4096} counter value={e.description} onChange={(v) => updateEmbed(activeEmbed, { description: v })} />
-                          <FormatToolbar targetRef={descRef} variables={variableGroups} onChange={(v) => updateEmbed(activeEmbed, { description: v })} />
                         </div>
                       </Section>
 
                       <Section level="sub" title={t('Look')}>
                         <div className="ebr-row-pair">
-                          <div className="ebr-field"><label>{t('Color')}</label><EmbedColorPicker value={e.color} onChange={(color) => updateEmbed(activeEmbed, { color })} /></div>
+                          <div className="ebr-field"><label>{t('Color')}</label><EmbedColorPicker value={e.color} onChange={(color) => updateEmbed(activeEmbed, { color })} allowNone /></div>
                           <div className="ebr-field"><label>{t('Title link URL')}</label><GrowField single value={e.url} placeholder="https://..." onChange={(v) => updateEmbed(activeEmbed, { url: v })} /></div>
                         </div>
                         <div className="ebr-row-pair">
@@ -676,7 +679,7 @@ export default function EmbedBuilderApp({ guildId, botName, botIcon, userName, u
                                 {allowButtonEmoji && <input type="text" placeholder={t('Emoji')} aria-label={t('Emoji')} maxLength={4} className="ebr-btn-emoji" value={b.emoji} onChange={(ev) => updateButton(ri, bi, { emoji: ev.target.value })} />}
                                 <button type="button" className="ebr-icon ebr-icon-del" onClick={() => removeButton(ri, bi)} aria-label={t('Remove')} title={t('Remove')}>{trash}</button>
                               </div>
-                              {isAction && <ButtonActions actions={b.actions ?? []} names={names} onChange={(actions) => (actions.length ? updateButton(ri, bi, { actions }) : updateButton(ri, bi, { actions: undefined, style: undefined }))} />}
+                              {isAction && <ButtonActions actions={b.actions ?? []} names={names} ticketCategories={ticketCategories} onChange={(actions) => (actions.length ? updateButton(ri, bi, { actions }) : updateButton(ri, bi, { actions: undefined, style: undefined }))} />}
                             </div>
                           );
                         })}

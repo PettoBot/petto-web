@@ -1031,3 +1031,29 @@ export async function fetchPettoItemFile(context: AstroContext, kind: string, id
     return { bytes: await response.arrayBuffer(), type: response.headers.get('content-type') ?? 'application/octet-stream' };
   } catch { return null; }
 }
+
+/** Reads Geometry Dash settings (Hardest List + automatic notifications) for a guild from the bot. */
+export async function fetchPettoGeometryDash(context: AstroContext, guildId: string, userId: string): Promise<{ ok: boolean; data: any; down: boolean }> {
+  const { baseUrl, secret } = apiConfig(context);
+  if (!baseUrl || !secret) return { ok: false, data: null, down: true };
+  const grant = await roleGrant(context, guildId, 'geometry-dash', false);
+  const url = `${baseUrl}/api/dashboard/guild/${encodeURIComponent(guildId)}/geometry-dash?user_id=${encodeURIComponent(userId)}`;
+  const call = await botFetch(url, {
+    headers: { 'X-Petto-Dashboard-Key': secret, Accept: 'application/json', ...grant },
+  }, { timeoutMs: 10_000, mode: 'read' });
+  return { ok: Boolean(call.response?.ok && call.data?.ok), data: call.data, down: call.down };
+}
+
+/** Saves Geometry Dash settings (Hardest List + automatic notifications) for a guild on the bot. */
+export async function savePettoGeometryDash(context: AstroContext, guildId: string, userId: string, body: Record<string, unknown>): Promise<{ ok: boolean; data: any; down: boolean }> {
+  const { baseUrl, secret } = apiConfig(context);
+  if (!baseUrl || !secret) return { ok: false, data: null, down: true };
+  const grant = await roleGrant(context, guildId, 'geometry-dash', true);
+  const url = `${baseUrl}/api/dashboard/guild/${encodeURIComponent(guildId)}/geometry-dash?user_id=${encodeURIComponent(userId)}`;
+  const call = await botFetch(url, {
+    method: 'PUT',
+    headers: { 'X-Petto-Dashboard-Key': secret, Accept: 'application/json', 'Content-Type': 'application/json', ...grant },
+    body: JSON.stringify({ ...body, user_id: userId }),
+  }, { timeoutMs: 12_000, mode: 'change' });
+  return { ok: Boolean(call.response?.ok && call.data?.ok), data: call.data, down: call.down };
+}

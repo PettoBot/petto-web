@@ -17,6 +17,9 @@ export interface PlanLimits {
   paginationMessages: number;
   /** Accounts a server follows in Feeds, for each platform (3 of YouTube, 3 of Twitch...). */
   feeds: number;
+  economyShopItems: number;
+  economyCoupons: number;
+  economyRoleRules: number;
 }
 
 export const FREE_LIMITS: Readonly<PlanLimits> = Object.freeze({
@@ -33,6 +36,9 @@ export const FREE_LIMITS: Readonly<PlanLimits> = Object.freeze({
   counters: 25,
   paginationMessages: 25,
   feeds: 5,
+  economyShopItems: 100,
+  economyCoupons: 20,
+  economyRoleRules: 20,
 });
 
 export const PREMIUM_LIMITS: Readonly<PlanLimits> = Object.freeze({
@@ -49,6 +55,9 @@ export const PREMIUM_LIMITS: Readonly<PlanLimits> = Object.freeze({
   counters: 50,
   paginationMessages: 50,
   feeds: 25,
+  economyShopItems: 500,
+  economyCoupons: 100,
+  economyRoleRules: 100,
 });
 
 /** The periods of the Statistics page: every server sees these, and Premium also the longer ones (the bot keeps every day). */

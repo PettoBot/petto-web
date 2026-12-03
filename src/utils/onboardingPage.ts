@@ -5,6 +5,7 @@
 import { getGuildSession } from './dashAuth';
 import { getEnv } from './env';
 import { getGuildInfo, getGuildList } from './discord';
+import { fetchCardNames } from './cardNames';
 import { runBatched } from './concurrency';
 import { postableChannel } from './channelPost';
 import { checksFromForm, normalizeChecks } from './verifyChecks';
@@ -192,7 +193,7 @@ export async function runOnboardingPage(Astro: any, id: string): Promise<{ redir
     }
   }
 
-  const [guildInfo, eventsRes, verificationRes, bumpRes, pojConfigRes, pojChannelsRes, joinRolesRes, rolesRes, channelsRes, embedTemplatesRes, variantsRes] = await runBatched([
+  const [guildInfo, eventsRes, verificationRes, bumpRes, pojConfigRes, pojChannelsRes, joinRolesRes, rolesRes, channelsRes, embedTemplatesRes, cardNames, variantsRes] = await runBatched([
     () => getGuildInfo(id, botToken),
     () => fetch(`${apiUrl}/rest/v1/member_events_config?guild_id=eq.${id}&select=*`, { headers: apiHeaders }),
     () => fetch(`${apiUrl}/rest/v1/verification_config?guild_id=eq.${id}&select=*`, { headers: apiHeaders }),
@@ -203,6 +204,7 @@ export async function runOnboardingPage(Astro: any, id: string): Promise<{ redir
     () => getGuildList(Astro, id, botToken, 'roles'),
     () => getGuildList(Astro, id, botToken, 'channels'),
     () => fetch(`${apiUrl}/rest/v1/embed_templates?guild_id=eq.${id}&select=name&order=name.asc`, { headers: apiHeaders }),
+    () => fetchCardNames(apiUrl, apiHeaders, id),
     () => fetch(`${apiUrl}/rest/v1/member_event_variants?guild_id=eq.${id}&select=kind,message,embed_template&order=position.asc,id.asc`, { headers: apiHeaders }),
   ], 6);
   // A save has already happened when this runs: if Discord does not give the name of the server this time, the page still comes back (with a plain name)
@@ -291,6 +293,6 @@ export async function runOnboardingPage(Astro: any, id: string): Promise<{ redir
     .map(postableChannel);
   return { props: {
     user: session, guildId: id, guildName: serverInfo.name, guildIcon: serverInfo.icon ?? '/assets/mascot-icon.webp',
-    memberEvents, verification, bump, dmJoin, pingOnJoin, joinRoles, roles, channels, embedTemplateNames, saved, problem, variants, variantsReady,
+    memberEvents, verification, bump, dmJoin, pingOnJoin, joinRoles, roles, channels, embedTemplateNames, cardNames, saved, problem, variants, variantsReady,
   } };
 }

@@ -1,0 +1,484 @@
+---
+// Global Discord-style image positioner & cropper modal for the entire dashboard.
+// Automatically intercepts <input type="file" accept="image/..."> (unless marked data-no-crop)
+// and also exposes window.dglCropImage(file, opts) => Promise<File | null> for React editors.
+import { getDashLang, makeT } from '../i18n/dash';
+
+const lang = getDashLang(Astro);
+const dt = makeT(lang);
+const labels = {
+  title: dt('Edit image'),
+  hint: dt('Drag to reposition · Scroll or use the slider to zoom'),
+  zoom: dt('Zoom'),
+  reset: dt('Reset'),
+  original: dt('Use original'),
+  cancel: dt('Cancel'),
+  apply: dt('Apply'),
+};
+---
+<dialog class="dgl-crop-modal" id="dgl-crop-modal" aria-labelledby="dgl-crop-title">
+  <div class="dgl-crop-dialog">
+    <div class="dgl-crop-head">
+      <h3 id="dgl-crop-title">{labels.title}</h3>
+      <button type="button" class="dgl-crop-x" data-crop-cancel aria-label={labels.cancel}>×</button>
+    </div>
+
+    <div class="dgl-crop-stage" id="dgl-crop-stage">
+      <img class="dgl-crop-img" id="dgl-crop-img" alt="" draggable="false" />
+      <div class="dgl-crop-frame" id="dgl-crop-frame" aria-hidden="true">
+        <span class="dgl-crop-grid" />
+      </div>
+    </div>
+
+    <p class="dgl-crop-hint">{labels.hint}</p>
+
+    <div class="dgl-crop-controls">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+      <input type="range" id="dgl-crop-zoom" min="1" max="3" step="0.01" value="1" aria-label={labels.zoom} />
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+    </div>
+
+    <div class="dgl-crop-foot">
+      <button type="button" class="btn btn-ghost btn-sm" data-crop-reset>{labels.reset}</button>
+      <div class="dgl-crop-foot-right">
+        <button type="button" class="btn btn-ghost btn-sm" data-crop-original>{labels.original}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-crop-cancel>{labels.cancel}</button>
+        <button type="button" class="btn btn-accent btn-sm" data-crop-apply>{labels.apply}</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<script is:inline>
+  (function () {
+    if (window.dglCropImage) return;
+
+    var modal = document.getElementById('dgl-crop-modal');
+    var stage = document.getElementById('dgl-crop-stage');
+    var img = document.getElementById('dgl-crop-img');
+    var frame = document.getElementById('dgl-crop-frame');
+    var zoomInput = document.getElementById('dgl-crop-zoom');
+    if (!modal || !stage || !img || !frame || !zoomInput) return;
+
+    var state = null;
+
+    function computeFrame() {
+      if (!state) return;
+      var stageW = stage.clientWidth || 440;
+      var stageH = stage.clientHeight || 300;
+      var pad = 26;
+      var maxW = Math.max(120, stageW - pad * 2);
+      var maxH = Math.max(100, stageH - pad * 2);
+      var aspect = state.aspect;
+      var fw = maxW;
+      var fh = fw / aspect;
+      if (fh > maxH) {
+        fh = maxH;
+        fw = fh * aspect;
+      }
+      state.frameW = fw;
+      state.frameH = fh;
+      frame.style.width = fw + 'px';
+      frame.style.height = fh + 'px';
+      frame.classList.toggle('is-circle', state.shape === 'circle');
+
+      // Base scale so the image completely covers the crop frame at zoom = 1.
+      var natW = state.natW || 1;
+      var natH = state.natH || 1;
+      state.baseScale = Math.max(fw / natW, fh / natH);
+      clampPan();
+      render();
+    }
+
+    function clampPan() {
+      if (!state) return;
+      var s = state.baseScale * state.zoom;
+      var dispW = state.natW * s;
+      var dispH = state.natH * s;
+      var maxX = Math.max(0, (dispW - state.frameW) / 2);
+      var maxY = Math.max(0, (dispH - state.frameH) / 2);
+      state.tx = Math.max(-maxX, Math.min(maxX, state.tx));
+      state.ty = Math.max(-maxY, Math.min(maxY, state.ty));
+    }
+
+    function render() {
+      if (!state) return;
+      var s = state.baseScale * state.zoom;
+      img.style.width = (state.natW * s) + 'px';
+      img.style.height = (state.natH * s) + 'px';
+      img.style.transform = 'translate(-50%, -50%) translate(' + state.tx + 'px, ' + state.ty + 'px)';
+    }
+
+    function closeModal(result) {
+      if (!state) return;
+      var resolve = state.resolve;
+      var url = state.objectUrl;
+      state = null;
+      if (modal.open && typeof modal.close === 'function') modal.close();
+      modal.removeAttribute('data-modal-open');
+      stage.classList.remove('is-dragging');
+      img.removeAttribute('src');
+      if (url) URL.revokeObjectURL(url);
+      resolve(result);
+    }
+
+    function exportCropped() {
+      if (!state) return;
+      var outW = state.outputWidth;
+      var outH = state.outputHeight;
+      var canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      var ctx = canvas.getContext('2d');
+      if (!ctx) { closeModal(state.file); return; }
+
+      var s = state.baseScale * state.zoom;
+      // Source rectangle in natural image pixels that maps onto the crop frame.
+      var srcW = state.frameW / s;
+      var srcH = state.frameH / s;
+      var srcX = (state.natW - srcW) / 2 - state.tx / s;
+      var srcY = (state.natH - srcH) / 2 - state.ty / s;
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
+
+      var mime = state.file.type === 'image/jpeg' ? 'image/jpeg' : state.file.type === 'image/webp' ? 'image/webp' : 'image/png';
+      var quality = mime === 'image/png' ? undefined : 0.92;
+      var origName = state.file.name || 'image.png';
+      var ext = mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : '.png';
+      var nextName = /\.[a-z0-9]+$/i.test(origName) ? origName.replace(/\.[a-z0-9]+$/i, ext) : origName + ext;
+
+      canvas.toBlob(function (blob) {
+        if (!blob) { closeModal(state ? state.file : null); return; }
+        var outFile = new File([blob], nextName, { type: mime, lastModified: Date.now() });
+        closeModal(outFile);
+      }, mime, quality);
+    }
+
+    // Drag to pan inside the stage.
+    stage.addEventListener('pointerdown', function (e) {
+      if (!state) return;
+      e.preventDefault();
+      stage.setPointerCapture && stage.setPointerCapture(e.pointerId);
+      stage.classList.add('is-dragging');
+      var sx = e.clientX;
+      var sy = e.clientY;
+      var ox = state.tx;
+      var oy = state.ty;
+      var onMove = function (ev) {
+        if (!state) return;
+        state.tx = ox + (ev.clientX - sx);
+        state.ty = oy + (ev.clientY - sy);
+        clampPan();
+        render();
+      };
+      var onUp = function () {
+        stage.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+
+    // Mouse wheel zoom.
+    stage.addEventListener('wheel', function (e) {
+      if (!state) return;
+      e.preventDefault();
+      var delta = e.deltaY < 0 ? 0.12 : -0.12;
+      state.zoom = Math.max(1, Math.min(3, +(state.zoom + delta).toFixed(2)));
+      zoomInput.value = String(state.zoom);
+      clampPan();
+      render();
+    }, { passive: false });
+
+    zoomInput.addEventListener('input', function () {
+      if (!state) return;
+      state.zoom = Math.max(1, Math.min(3, Number(zoomInput.value) || 1));
+      clampPan();
+      render();
+    });
+
+    modal.addEventListener('click', function (e) {
+      if (e.target === modal) { closeModal(null); return; }
+      var target = e.target && e.target.closest ? e.target.closest('[data-crop-cancel],[data-crop-apply],[data-crop-reset],[data-crop-original]') : null;
+      if (!target) return;
+      if (target.hasAttribute('data-crop-cancel')) closeModal(null);
+      else if (target.hasAttribute('data-crop-original')) closeModal(state ? state.file : null);
+      else if (target.hasAttribute('data-crop-reset')) {
+        if (!state) return;
+        state.zoom = 1;
+        state.tx = 0;
+        state.ty = 0;
+        zoomInput.value = '1';
+        clampPan();
+        render();
+      } else if (target.hasAttribute('data-crop-apply')) {
+        exportCropped();
+      }
+    });
+
+    modal.addEventListener('cancel', function (e) {
+      e.preventDefault();
+      closeModal(null);
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (!state) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeModal(null); }
+      else if (e.key === 'Enter') { e.preventDefault(); exportCropped(); }
+    });
+
+    window.addEventListener('resize', function () { if (state) computeFrame(); });
+
+    /**
+     * Opens the Discord-style image positioner & cropper modal for `file`.
+     * Resolves to a cropped File, the original File (if "Use original" or animated GIF), or null if canceled.
+     */
+    window.dglCropImage = function (file, opts) {
+      opts = opts || {};
+      if (!file || !(file instanceof File) || !/^image\//i.test(file.type)) return Promise.resolve(file || null);
+      // Preserve animated GIFs without flattening them to a single frame.
+      if (file.type === 'image/gif' && !opts.cropGif) return Promise.resolve(file);
+      if (state) closeModal(null);
+
+      return new Promise(function (resolve) {
+        var objectUrl = URL.createObjectURL(file);
+        var loader = new Image();
+        loader.onload = function () {
+          var natW = loader.naturalWidth || 512;
+          var natH = loader.naturalHeight || 512;
+          var aspect = Number(opts.aspect) > 0 ? Number(opts.aspect) : (natW / natH);
+          var outW = Number(opts.outputWidth) > 0 ? Math.round(Number(opts.outputWidth)) : Math.min(1400, Math.max(512, natW));
+          var outH = Number(opts.outputHeight) > 0 ? Math.round(Number(opts.outputHeight)) : Math.round(outW / aspect);
+          state = {
+            file: file,
+            objectUrl: objectUrl,
+            resolve: resolve,
+            natW: natW,
+            natH: natH,
+            aspect: aspect,
+            shape: opts.shape === 'circle' ? 'circle' : 'rect',
+            outputWidth: outW,
+            outputHeight: outH,
+            zoom: 1,
+            tx: 0,
+            ty: 0,
+            baseScale: 1,
+            frameW: 260,
+            frameH: 260,
+          };
+          zoomInput.value = '1';
+          img.src = objectUrl;
+          // Open as a native top-layer <dialog> so it always appears above any other open <dialog> (like DashCustomize's picker).
+          if (typeof modal.showModal === 'function' && !modal.open) modal.showModal();
+          modal.setAttribute('data-modal-open', '1');
+          requestAnimationFrame(function () { computeFrame(); });
+        };
+        loader.onerror = function () {
+          URL.revokeObjectURL(objectUrl);
+          resolve(file);
+        };
+        loader.src = objectUrl;
+      });
+    };
+
+    // Global capture-phase interceptor for all dashboard <input type="file" accept="image/...">
+    document.addEventListener('change', function (event) {
+      var input = event.target;
+      if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
+      if (input.hasAttribute('data-no-crop') || input.multiple) return;
+      if (input._dglCropBypass) { input._dglCropBypass = false; return; }
+      var file = input.files && input.files[0];
+      if (!file || !/^image\//i.test(file.type) || file.type === 'image/gif') return;
+      var accept = (input.getAttribute('accept') || '').toLowerCase();
+      if (accept && !accept.includes('image')) return;
+
+      // Stop the raw file change until the user positions/crops the image.
+      event.stopImmediatePropagation();
+      event.preventDefault();
+
+      var hint = ((input.id || '') + ' ' + (input.name || '') + ' ' + (input.className || '')).toLowerCase();
+      var aspectAttr = Number(input.getAttribute('data-crop-aspect'));
+      var shapeAttr = input.getAttribute('data-crop-shape');
+      var wAttr = Number(input.getAttribute('data-crop-width'));
+      var hAttr = Number(input.getAttribute('data-crop-height'));
+
+      var opts = {};
+      if (aspectAttr > 0) {
+        opts.aspect = aspectAttr;
+        opts.shape = shapeAttr === 'circle' ? 'circle' : 'rect';
+        if (wAttr > 0) opts.outputWidth = wAttr;
+        if (hAttr > 0) opts.outputHeight = hAttr;
+      } else if (/avatar|icon|badge|emblem/.test(hint)) {
+        opts = { aspect: 1, shape: 'circle', outputWidth: 512, outputHeight: 512 };
+      } else if (/banner/.test(hint)) {
+        opts = { aspect: 2.5, shape: 'rect', outputWidth: 1200, outputHeight: 480 };
+      } else {
+        opts = { aspect: 16 / 9, shape: 'rect', outputWidth: 1200, outputHeight: 675 };
+      }
+
+      window.dglCropImage(file, opts).then(function (cropped) {
+        if (!cropped) {
+          input.value = '';
+          input._dglCropBypass = true;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input._dglCropBypass = true;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
+        }
+        try {
+          var dt = new DataTransfer();
+          dt.items.add(cropped);
+          input.files = dt.files;
+        } catch (err) {}
+        input._dglCropBypass = true;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }, true);
+  })();
+</script>
+
+<style is:global>
+  .dgl-crop-modal {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text, #f4f6fb);
+    max-width: min(520px, calc(100vw - 32px));
+    width: 100%;
+    overflow: visible;
+    margin: auto;
+  }
+  .dgl-crop-modal::backdrop {
+    background: rgba(8, 9, 12, 0.72);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .dgl-crop-modal:not([open]) { display: none; }
+  .dgl-crop-dialog {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 20px 16px;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background: var(--card, #18181b);
+    color: var(--text, #f4f6fb);
+    box-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.75);
+    animation: m-fade-in 0.16s ease both;
+  }
+  .dgl-crop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .dgl-crop-head h3 {
+    margin: 0;
+    font-family: var(--serif, inherit);
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .dgl-crop-x {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .dgl-crop-x:hover { background: var(--card-hover); color: var(--text); }
+
+  .dgl-crop-stage {
+    position: relative;
+    width: 100%;
+    height: min(330px, 48vh);
+    border-radius: 12px;
+    overflow: hidden;
+    background: #0d0e11;
+    border: 1px solid var(--border-soft);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  .dgl-crop-stage.is-dragging { cursor: grabbing; }
+  .dgl-crop-img {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    max-width: none;
+    max-height: none;
+    pointer-events: none;
+    user-select: none;
+    will-change: transform;
+  }
+  .dgl-crop-frame {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 10px;
+    border: 2px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 0 0 9999px rgba(8, 9, 12, 0.62);
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .dgl-crop-frame.is-circle {
+    border-radius: 50%;
+  }
+  .dgl-crop-grid {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.28) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.28) 1px, transparent 1px);
+    background-size: 33.333% 33.333%;
+  }
+  .dgl-crop-stage.is-dragging .dgl-crop-grid { opacity: 1; }
+
+  .dgl-crop-hint {
+    margin: 0;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .dgl-crop-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 4px;
+    color: var(--text-muted);
+  }
+  .dgl-crop-controls input[type="range"] {
+    flex: 1 1 auto;
+    accent-color: var(--accent, #c9d0db);
+    cursor: pointer;
+  }
+  .dgl-crop-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .dgl-crop-foot-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+</style>

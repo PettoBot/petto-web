@@ -6,14 +6,14 @@ export interface EmbedData {
   thumbnail: string; image: string; timestamp: boolean;
   author: EmbedAuthor; footer: EmbedFooter; fields: EmbedField[];
 }
-/** What a button does when it is clicked: toggle, give or take a role, or answer with a saved embed (`ref` is the role's name, mention or ID, or the embed's name). */
-export type ButtonActionType = 'role' | 'addrole' | 'removerole' | 'embed';
+/** What a button or select option does when triggered: toggle, give or take a role, answer with a saved embed, or open a ticket category. */
+export type ButtonActionType = 'role' | 'addrole' | 'removerole' | 'embed' | 'ticket';
 export type ButtonEmbedMode = 'ephemeral' | 'public' | 'dm';
 export interface ButtonAction { type: ButtonActionType; ref: string; mode?: ButtonEmbedMode }
 export type ButtonStyleName = 'blurple' | 'green' | 'grey' | 'red';
 /** A link button (`url`) or a button with actions (`actions` and a `style`). */
 export interface LinkButton { label: string; url: string; emoji: string; disabled: boolean; style?: ButtonStyleName; actions?: ButtonAction[] }
-export const BUTTON_ACTION_TYPES: ButtonActionType[] = ['role', 'addrole', 'removerole', 'embed'];
+export const BUTTON_ACTION_TYPES: ButtonActionType[] = ['role', 'addrole', 'removerole', 'embed', 'ticket'];
 export const BUTTON_STYLES: ButtonStyleName[] = ['blurple', 'green', 'grey', 'red'];
 export const BUTTON_EMBED_MODES: ButtonEmbedMode[] = ['ephemeral', 'public', 'dm'];
 export const MAX_BUTTON_ACTIONS = 4;
@@ -26,19 +26,21 @@ export interface TemplateData { content: string; embeds: EmbedData[]; buttons: L
 // own component JSON, so the bot and the Embed Builder read it as it is. It has no message text and no embeds.
 export interface V2Emoji { name: string; id?: string; animated?: boolean }
 export interface V2Button { type: 2; style: 1 | 2 | 3 | 4 | 5; label: string; url?: string; custom_id?: string; emoji?: V2Emoji; disabled?: boolean; actions?: ButtonAction[] }
+export interface V2SelectOption { label: string; description?: string; emoji?: V2Emoji; actions?: ButtonAction[] }
+export interface V2Select { type: 3; placeholder?: string; options: V2SelectOption[]; disabled?: boolean }
 export interface V2Text { type: 10; content: string }
 export interface V2Separator { type: 14; divider: boolean; spacing: 1 | 2 }
 export interface V2Thumbnail { type: 11; media: { url: string }; description?: string; spoiler?: boolean }
 export interface V2Section { type: 9; components: V2Text[]; accessory?: V2Thumbnail | V2Button }
 export interface V2GalleryItem { media: { url: string }; description?: string; spoiler?: boolean }
 export interface V2Gallery { type: 12; items: V2GalleryItem[] }
-export interface V2Row { type: 1; components: V2Button[] }
+export interface V2Row { type: 1; components: (V2Button | V2Select)[] }
 export type V2Child = V2Text | V2Separator | V2Section | V2Gallery | V2Row;
 export interface V2Container { type: 17; accent_color: number | null; spoiler?: boolean; components: V2Child[] }
 export type V2Node = V2Container | V2Child;
 export interface V2Doc { components: V2Node[] }
 
-export const V2_LIMITS = { components: 40, text: 4000, buttonLabel: 80, url: 512, galleryItems: 10, rowButtons: 5, sectionTexts: 3, description: 1024 } as const;
+export const V2_LIMITS = { components: 40, text: 4000, buttonLabel: 80, url: 512, galleryItems: 10, rowButtons: 5, sectionTexts: 3, description: 1024, selectOptions: 25, selectLabel: 100, selectDescription: 100, selectPlaceholder: 150 } as const;
 
 export function emptyEmbed(): EmbedData {
   return { title: '', description: '', color: 0x8399ff, url: '', thumbnail: '', image: '', timestamp: false, author: { name: '' }, footer: { text: '' }, fields: [] };
@@ -108,7 +110,10 @@ function cleanActions(button: LinkButton): Pick<LinkButton, 'style' | 'actions'>
   const actions: ButtonAction[] = [];
   for (const raw of Array.isArray(button.actions) ? button.actions : []) {
     if (actions.length >= MAX_BUTTON_ACTIONS || !raw || !BUTTON_ACTION_TYPES.includes(raw.type)) continue;
-    if (raw.type === 'embed') {
+    if (raw.type === 'ticket') {
+      const ref = String(raw.ref ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+      if (/^[a-z0-9_-]{1,32}$/.test(ref) && !actions.some((a) => a.type === 'ticket')) actions.push({ type: 'ticket', ref });
+    } else if (raw.type === 'embed') {
       const ref = String(raw.ref ?? '').trim().toLowerCase().replace(/\s+/g, '-');
       if (/^[a-z0-9_-]{1,32}$/.test(ref) && !actions.some((a) => a.type === 'embed')) actions.push({ type: 'embed', ref, mode: BUTTON_EMBED_MODES.includes(raw.mode as ButtonEmbedMode) ? raw.mode : 'ephemeral' });
     } else {
@@ -223,6 +228,22 @@ function cleanButton(raw: any): V2Button | null {
   if ([1, 2, 3, 4].includes(style)) return { type: 2, style: style as 1 | 2 | 3 | 4, label: clip(raw.label, V2_LIMITS.buttonLabel), custom_id: clip(raw.custom_id, 100) || 'display', ...(emoji ? { emoji } : {}) };
   return { type: 2, style: 5, label: clip(raw.label, V2_LIMITS.buttonLabel), url: cleanV2Url(raw.url), ...(emoji ? { emoji } : {}), ...(raw.disabled ? { disabled: true } : {}) };
 }
+function cleanSelect(raw: any): V2Select | null {
+  if (!raw || raw.type !== 3) return null;
+  const options: V2SelectOption[] = (Array.isArray(raw.options) ? raw.options : []).slice(0, V2_LIMITS.selectOptions).map((opt: any) => {
+    const emoji = cleanEmoji(opt?.emoji);
+    const { actions } = cleanActions({ actions: opt?.actions } as LinkButton);
+    const description = clip(opt?.description, V2_LIMITS.selectDescription);
+    return {
+      label: clip(opt?.label, V2_LIMITS.selectLabel),
+      ...(description ? { description } : {}),
+      ...(emoji ? { emoji } : {}),
+      ...(actions ? { actions } : {}),
+    };
+  });
+  const placeholder = clip(raw.placeholder, V2_LIMITS.selectPlaceholder);
+  return { type: 3, ...(placeholder ? { placeholder } : {}), options, ...(raw.disabled ? { disabled: true } : {}) };
+}
 function cleanThumbnail(raw: any): V2Thumbnail | null {
   if (!raw || raw.type !== 11) return null;
   return { type: 11, media: { url: cleanV2Url(raw.media?.url) }, ...(raw.description ? { description: clip(raw.description, V2_LIMITS.description) } : {}), ...(raw.spoiler ? { spoiler: true } : {}) };
@@ -252,7 +273,15 @@ function cleanChild(raw: any): V2Child | null {
       const accessory = raw.accessory?.type === 11 ? cleanThumbnail(raw.accessory) : raw.accessory?.type === 2 ? cleanButton(raw.accessory) : null;
       return { type: 9, components: texts.length ? texts : [{ type: 10, content: '' }], ...(accessory ? { accessory } : {}) };
     }
-    case 1: return { type: 1, components: (Array.isArray(raw.components) ? raw.components : []).slice(0, V2_LIMITS.rowButtons).map(cleanButton).filter(Boolean) as V2Button[] };
+    case 1: {
+      const list = Array.isArray(raw.components) ? raw.components : [];
+      const firstSelect = list.find((item: any) => item?.type === 3);
+      if (firstSelect) {
+        const cleaned = cleanSelect(firstSelect);
+        return cleaned ? { type: 1, components: [cleaned] } : null;
+      }
+      return { type: 1, components: list.slice(0, V2_LIMITS.rowButtons).map(cleanButton).filter(Boolean) as V2Button[] };
+    }
     default: return null;
   }
 }

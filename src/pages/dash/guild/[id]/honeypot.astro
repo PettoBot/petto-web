@@ -41,7 +41,40 @@ if (Astro.request.method === 'POST') {
     if (result.code === 'no_access' && !result.message) return { kind: 'err' as const, text: dt('Only administrators can change the Honeypot, the same as the command.') };
     return { kind: 'err' as const, text: result.message || botFailed };
   };
-  if (!channelId) message = { kind: 'err', text: dt('Pick a text or announcement channel.') };
+  if (action === 'create_channel') {
+    const punishment = String(form.get('punishment') ?? 'softban');
+    const chosenName = dashLang === 'es' ? 'no-escribir' : dashLang === 'pt-BR' ? 'nao-escrever' : 'do-not-write';
+    const createdRes = await fetch(`https://discord.com/api/v10/guilds/${id}/channels`, {
+      method: 'POST',
+      headers: { Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: chosenName,
+        type: 0,
+        topic: dashLang === 'es' ? 'Trampa anti-spam (Honeypot). No envíes mensajes aquí.' : dashLang === 'pt-BR' ? 'Armadilha anti-spam (Honeypot). Não envie mensagens aqui.' : 'Anti-spam trap (Honeypot). Do not send messages here.',
+      }),
+    }).catch(() => null);
+    if (!createdRes?.ok) {
+      message = { kind: 'err', text: dt('Petto needs Manage Channels permission to create a bait channel automatically.') };
+    } else {
+      const created: any = await createdRes.json().catch(() => null);
+      if (!created?.id) {
+        message = { kind: 'err', text: botFailed };
+      } else {
+        const res = await callPettoHoneypot(Astro, id, session.userId, 'add', { channel_id: String(created.id), punishment: PUNISHMENTS.includes(punishment) ? punishment : 'softban' }, dashLang);
+        if (!res.ok) {
+          // Roll back the freshly created channel so a failed setup never leaves an orphan channel behind.
+          await fetch(`https://discord.com/api/v10/channels/${created.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bot ${botToken}` },
+          }).catch(() => {});
+          openChannel = null;
+        } else {
+          openChannel = String(created.id);
+        }
+        message = answer(res);
+      }
+    }
+  } else if (!channelId) message = { kind: 'err', text: dt('Pick a text or announcement channel.') };
   else if (action === 'add') {
     const punishment = String(form.get('punishment') ?? 'softban');
     message = answer(await callPettoHoneypot(Astro, id, session.userId, 'add', { channel_id: channelId, punishment: PUNISHMENTS.includes(punishment) ? punishment : 'softban' }, dashLang));

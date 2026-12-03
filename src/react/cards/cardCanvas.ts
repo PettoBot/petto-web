@@ -103,11 +103,19 @@ function loadPicture(url: string): Promise<HTMLImageElement | null> {
 /** What a drawing is still waiting for: the pictures and fonts it asked for that were not there yet. */
 type Needs = Promise<unknown>[];
 
+/** Requests a crisp 512px copy of Discord CDN avatars/icons instead of stretching the tiny 64px session thumbnail. */
+function hdDiscordUrl(url: string): string {
+  if (!url || !url.startsWith('https://cdn.discordapp.com/')) return url;
+  if (/[?&]size=\d+/.test(url)) return url.replace(/([?&]size=)\d+/, '$1512');
+  return `${url}${url.includes('?') ? '&' : '?'}size=512`;
+}
+
 /** The picture if it is already here; otherwise it starts coming, the drawing goes on without it, and `needs` says so. */
 function peekPicture(url: string, needs: Needs): HTMLImageElement | null {
   if (!url) return null;
-  if (arrived.has(url)) return arrived.get(url) ?? null;
-  needs.push(loadPicture(url));
+  const resolved = hdDiscordUrl(url);
+  if (arrived.has(resolved)) return arrived.get(resolved) ?? null;
+  needs.push(loadPicture(resolved));
   return null;
 }
 
@@ -384,8 +392,15 @@ function layOut(ctx: Ctx, layer: TextLayer, value: string): { size: number; line
   return { size, lines };
 }
 
-/** Draws a text and gives back the width of its widest line, or null when there was nothing to draw. */
-function drawText(ctx: Ctx, layer: TextLayer, env: CardEnv): number | null {
+export interface LayerBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Draws a text and gives back its measured visual size (width, height, and horizontal offset), or null when there was nothing to draw. */
+function drawText(ctx: Ctx, layer: TextLayer, env: CardEnv): { width: number; boxW: number; boxH: number; left: number } | null {
   let value = resolveText(layer.text, env);
   if (layer.upper) value = value.toUpperCase();
   if (!value) return null;
@@ -394,12 +409,13 @@ function drawText(ctx: Ctx, layer: TextLayer, env: CardEnv): number | null {
   const { size, lines } = layOut(ctx, layer, value.replace(/\r/g, ''));
   const lineHeight = size * layer.lineHeight;
   const top = -((lines.length - 1) * lineHeight) / 2;
-  const width = Math.max(...lines.map((line) => ctx.measureText(line).width));
+  const width = Math.max(12, ...lines.map((line) => ctx.measureText(line).width));
+  const padX = layer.pill ? layer.pill.padX : 0;
+  const padY = layer.pill ? layer.pill.padY : 0;
+  const boxW = width + padX * 2;
+  const boxH = Math.max(size, lines.length * lineHeight + padY * 2 - (lineHeight - size));
+  const left = layer.align === 'center' ? -boxW / 2 : layer.align === 'right' ? -width - padX : -padX;
   if (layer.pill) {
-    const { padX, padY } = layer.pill;
-    const boxW = width + padX * 2;
-    const boxH = lines.length * lineHeight + padY * 2 - (lineHeight - size);
-    const left = layer.align === 'center' ? -boxW / 2 : layer.align === 'right' ? -width - padX : -padX;
     ctx.save();
     ctx.globalAlpha *= layer.pill.opacity;
     ctx.fillStyle = layer.pill.color;
@@ -420,7 +436,7 @@ function drawText(ctx: Ctx, layer: TextLayer, env: CardEnv): number | null {
     ctx.fillText(line, 0, y);
     clearShadow(ctx);
   });
-  return width;
+  return { width, boxW, boxH, left };
 }
 
 /**
@@ -456,7 +472,8 @@ function rightReach(layer: TextLayer, width: number): number {
 
 /** Draws the card into `target`. Everything is drawn off screen first and copied in one step, so the picture never shows half a card. */
 /** One pass of the drawing, from what is here now. Whatever is not here yet (a font, a picture) is left out and listed in `needs`. */
-function paintCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, needs: Needs) {
+function paintCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, needs: Needs): Record<string, LayerBox> {
+  const boxes: Record<string, LayerBox> = {};
   for (const layer of card.layers) {
     if (layer.type === 'text' && !fontIsReady(layer.font, layer.weight)) needs.push(loadFont(layer.font, layer.weight));
   }
@@ -464,7 +481,7 @@ function paintCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, need
   canvas.width = card.width;
   canvas.height = card.height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return boxes;
   drawBackground(ctx, card, env, needs);
   // The right edge of every layer that was drawn, by id, for the layers that follow one.
   const edges = new Map<string, number>();
@@ -484,11 +501,35 @@ function paintCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, need
       ctx.translate(x, layer.y);
       if (layer.rotation) ctx.rotate((layer.rotation * Math.PI) / 180);
       let right: number | null = null;
-      if (layer.type === 'shape') { drawShape(ctx, layer); right = x + layer.w / 2; }
-      else if (layer.type === 'image') { drawImage(ctx, layer, env, needs); right = x + layer.w / 2; }
-      else if (layer.type === 'bar') { drawBar(ctx, layer, env); right = x + layer.w / 2; }
-      else if (layer.type === 'avatar') { drawAvatar(ctx, layer, peekPicture(layer.source === 'server' ? env.serverIconUrl : env.avatarUrl, needs)); right = x + layer.size / 2; }
-      else { const width = drawText(ctx, layer, env); if (width !== null) right = x + rightReach(layer, width); }
+      if (layer.type === 'shape') {
+        drawShape(ctx, layer);
+        right = x + layer.w / 2;
+        boxes[layer.id] = { x: x - layer.w / 2, y: layer.y - layer.h / 2, w: layer.w, h: layer.h };
+      } else if (layer.type === 'image') {
+        drawImage(ctx, layer, env, needs);
+        right = x + layer.w / 2;
+        boxes[layer.id] = { x: x - layer.w / 2, y: layer.y - layer.h / 2, w: layer.w, h: layer.h };
+      } else if (layer.type === 'bar') {
+        drawBar(ctx, layer, env);
+        right = x + layer.w / 2;
+        boxes[layer.id] = { x: x - layer.w / 2, y: layer.y - layer.h / 2, w: layer.w, h: layer.h };
+      } else if (layer.type === 'avatar') {
+        drawAvatar(ctx, layer, peekPicture(layer.source === 'server' ? env.serverIconUrl : env.avatarUrl, needs));
+        right = x + layer.size / 2;
+        boxes[layer.id] = { x: x - layer.size / 2, y: layer.y - layer.size / 2, w: layer.size, h: layer.size };
+      } else {
+        const measured = drawText(ctx, layer, env);
+        if (measured !== null) {
+          right = x + rightReach(layer, measured.width);
+          const pad = 6;
+          boxes[layer.id] = {
+            x: x + measured.left - pad,
+            y: layer.y - measured.boxH / 2 - pad,
+            w: Math.max(28, measured.boxW + pad * 2),
+            h: Math.max(24, measured.boxH + pad * 2),
+          };
+        }
+      }
       if (right !== null) edges.set(layer.id, right);
     } finally {
       ctx.restore();
@@ -499,18 +540,25 @@ function paintCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, need
   const out = target.getContext('2d');
   out?.clearRect(0, 0, card.width, card.height);
   out?.drawImage(canvas, 0, 0);
+  return boxes;
 }
 
 /**
  * Draws the card at once with what is already here, and draws it again each time a font or a picture it needed arrives, so a slow picture (a big design coming
  * through the bot) never leaves the preview empty: the colors, shapes and texts show first and the picture joins when it comes.
  */
-export async function drawCard(target: HTMLCanvasElement, card: CardData, env: CardEnv, isCurrent: () => boolean, onPainted?: (waiting: boolean) => void): Promise<void> {
+export async function drawCard(
+  target: HTMLCanvasElement,
+  card: CardData,
+  env: CardEnv,
+  isCurrent: () => boolean,
+  onPainted?: (waiting: boolean, boxes: Record<string, LayerBox>) => void,
+): Promise<void> {
   for (let pass = 0; pass < 60; pass += 1) {
     if (!isCurrent()) return;
     const needs: Needs = [];
-    paintCard(target, card, env, needs);
-    onPainted?.(needs.length > 0);
+    const boxes = paintCard(target, card, env, needs);
+    onPainted?.(needs.length > 0, boxes);
     if (!needs.length) return;
     await Promise.race(needs);
   }

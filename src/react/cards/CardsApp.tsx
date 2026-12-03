@@ -3,7 +3,7 @@ import '../embeds/embeds.css';
 import './cards.css';
 import { t } from '../embeds/t';
 import { toast } from '../embeds/toast';
-import { drawCard, withDefaults } from './cardCanvas';
+import { drawCard, withDefaults, type LayerBox } from './cardCanvas';
 import { buildBasicLayers } from './basicLayers';
 import { DashSkeleton, useWait, useRevealWhen } from '../DashSkeleton';
 import EmbedColorPicker from '../embeds/EmbedColorPicker';
@@ -150,7 +150,7 @@ function Color({ value, onChange }: { value: string; onChange: (v: string) => vo
   const number = /^#[0-9a-f]{6}$/i.test(value) ? parseInt(value.slice(1), 16) : null;
   return (
     <span className="crd-color">
-      <EmbedColorPicker value={number} onChange={(next) => onChange(`#${next.toString(16).padStart(6, '0')}`)} />
+      <EmbedColorPicker value={number} onChange={(next) => next != null && onChange(`#${next.toString(16).padStart(6, '0')}`)} />
     </span>
   );
 }
@@ -185,7 +185,7 @@ function ShadowEditor({ value, onChange }: { value: Shadow | null; onChange: (v:
 }
 
 /** A picture source: a link, a variable such as {user.avatar}, or one of the pictures uploaded for the server. */
-function SourceField({ value, onChange, assets, onUpload, uploading }: { value: string; onChange: (v: string) => void; assets: AssetInfo[]; onUpload: (file: File) => Promise<string | null>; uploading: boolean }) {
+function SourceField({ value, onChange, assets, onUpload, uploading, cropOpts }: { value: string; onChange: (v: string) => void; assets: AssetInfo[]; onUpload: (file: File) => Promise<string | null>; uploading: boolean; cropOpts?: { aspect: number; outputWidth: number; outputHeight: number } }) {
   const fileRef = useRef<HTMLInputElement>(null);
   return (
     <div className="crd-source">
@@ -196,11 +196,14 @@ function SourceField({ value, onChange, assets, onUpload, uploading }: { value: 
           {assets.map((a) => <option key={a.id} value={`asset:${a.id}`}>{a.name}</option>)}
         </select>
         <button type="button" className="btn btn-ghost btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>{uploading ? t('Uploading...') : t('Upload')}</button>
-        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={async (e) => {
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden data-no-crop onChange={async (e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
           if (!file) return;
-          const src = await onUpload(file);
+          const cropper = (window as unknown as { dglCropImage?: (f: File, o?: object) => Promise<File | null> }).dglCropImage;
+          const ready = cropper ? await cropper(file, cropOpts) : file;
+          if (!ready) return;
+          const src = await onUpload(ready);
           if (src) onChange(src);
         }} />
         <select value="" onChange={(e) => e.target.value && onChange(e.target.value)}>
@@ -232,11 +235,18 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
   const [activeLayer, setActiveLayer] = useState<string | null>(null);
   const [lockedNote, setLockedNote] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
+  const assetUploadRef = useRef<HTMLInputElement>(null);
   // The canvas is kept in state (not only in a ref): the card is drawn when the canvas appears, whenever that happens (the editor can show up after the data is in).
   const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
   const [exact, setExact] = useState(false);
   // The layers of the advanced editor while the basic tab is open, so switching tabs does not lose them.
   const stash = useRef<Layer[] | null>(null);
+  // Exact visual bounding boxes measured by the canvas renderer, plus Photoshop-style guides, grid, and live HUD.
+  const [layerBoxes, setLayerBoxes] = useState<Record<string, LayerBox>>({});
+  const [showGrid, setShowGrid] = useState(false);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [guides, setGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
+  const [hud, setHud] = useState<string | null>(null);
 
   const premium = overview?.premium ?? false;
   const assets = overview?.assets ?? [];
@@ -326,7 +336,13 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
       nameplateUrl,
       assetUrl: (id) => `/dash/guild/${guildId}/cards-api?asset=${id}`,
       designUrl: (id) => `/dash/guild/${guildId}/cards-api?design=${id}&size=full`,
-    }, () => seq === drawSeq.current, (waiting) => { if (seq === drawSeq.current) { setLoadingPicture(waiting); setPainted(true); } });
+    }, () => seq === drawSeq.current, (waiting, boxes) => {
+      if (seq === drawSeq.current) {
+        setLoadingPicture(waiting);
+        setPainted(true);
+        setLayerBoxes(boxes);
+      }
+    });
   }, [drawn, live, canvasEl, selected, userId, userName, serverName, userAvatarUrl, serverIconUrl, decorationUrl, nameplateUrl, guildId]);
 
   function edit(patch: Partial<CardData>) { setDraft((d) => ({ ...d, ...patch })); setDirty(true); }
@@ -401,7 +417,8 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
     const body = await res.json().catch(() => ({}));
     setSaving(false);
     if (!res.ok) { notify(errorText(body.error), 'error'); if (body.error === 'premium_required') setLockedNote(true); return false; }
-    notify(t('Saved.'));
+    // The dashboard's unsaved-changes bar (dglDirty) already turns into its own "Saved" pill when this returns true.
+    if (!(window as unknown as { dglDirty?: unknown }).dglDirty) notify(t('Saved.'));
     setDirty(false);
     setLockedNote(false);
     await refresh();
@@ -437,13 +454,23 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
     setDirty(false);
   }
 
-  async function startAdvanced() {
+  function startAdvanced() {
     if (!premium) { setLockedNote(true); return; }
-    if (stash.current?.length) { setDraft({ ...draft, mode: 'advanced', layers: stash.current }); setDirty(true); return; }
-    const res = await post(guildId, { action: 'normalize', data: draft });
-    const body = await res.json().catch(() => null);
-    if (!res.ok || !body?.card) { notify(errorText(), 'error'); return; }
-    setDraft({ ...draft, mode: 'advanced', layers: body.card.layers, width: body.card.width, height: body.card.height });
+    if (stash.current?.length) {
+      setDraft((d) => ({ ...d, mode: 'advanced', layers: stash.current! }));
+      setDirty(true);
+      return;
+    }
+    // Convert basic layout to editable layers locally in 0 ms (matches the bot's cardPresets.js).
+    const rawLayers = withDefaults(buildBasicLayers(draft.basic ?? {}, draft.width, draft.height, draft.kind === 'rank' ? 'rank' : 'welcome'));
+    const layers = rawLayers.map((l) => {
+      const next: Record<string, unknown> = { ...l, x: Math.round(l.x), y: Math.round(l.y) };
+      if ('w' in l && typeof l.w === 'number' && l.w > 0) next.w = Math.round(l.w);
+      if ('h' in l && typeof l.h === 'number') next.h = Math.round(l.h);
+      if ('size' in l && typeof l.size === 'number') next.size = Math.round(l.size);
+      return next as Layer;
+    });
+    setDraft((d) => ({ ...d, mode: 'advanced', layers }));
     setDirty(true);
     setActiveLayer(null);
   }
@@ -471,20 +498,226 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
     <option key={f.family} value={f.family} disabled={f.premium && !premium}>{f.family}{f.premium ? (premium ? '' : ' (Premium)') : ''}</option>
   )), [overview, premium]);
 
-  // Dragging a layer on the preview moves it; the numbers on the card are in card pixels, the stage is scaled.
+  const getBox = useCallback((l: Layer): LayerBox => layerBoxes[l.id] ?? layerBox(l), [layerBoxes]);
+
+  function alignActive(axis: 'x' | 'y' | 'both') {
+    if (!activeLayer) return;
+    const target = draft.layers.find((l) => l.id === activeLayer);
+    if (!target) return;
+    const box = getBox(target);
+    const patch: Partial<Layer> = {};
+    if (axis === 'x' || axis === 'both') {
+      const centerOffsetX = box.x + box.w / 2 - target.x;
+      patch.x = Math.round(draft.width / 2 - centerOffsetX);
+    }
+    if (axis === 'y' || axis === 'both') {
+      const centerOffsetY = box.y + box.h / 2 - target.y;
+      patch.y = Math.round(draft.height / 2 - centerOffsetY);
+    }
+    editLayer(target.id, patch);
+  }
+
+  // Keyboard nudge (Arrows = 1px, Shift+Arrows = 10px), Escape to deselect, Delete/Backspace to remove layer.
+  useEffect(() => {
+    if (draft.mode !== 'advanced' || !activeLayer) return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return;
+      const cur = draft.layers.find((l) => l.id === activeLayer);
+      if (!cur) return;
+      if (e.key === 'Escape') { setActiveLayer(null); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        edit({ layers: draft.layers.filter((x) => x.id !== cur.id) });
+        setActiveLayer(null);
+        return;
+      }
+      const step = e.shiftKey ? 10 : 1;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); editLayer(cur.id, { x: cur.x - step }); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); editLayer(cur.id, { x: cur.x + step }); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); editLayer(cur.id, { y: cur.y - step }); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); editLayer(cur.id, { y: cur.y + step }); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [draft.mode, draft.layers, activeLayer]);
+
+  // Dragging a layer on the preview moves it with Photoshop-style smart alignment guides & magnetic snapping.
   function startDrag(e: React.PointerEvent, layer: Layer) {
     const stage = stageRef.current;
     if (!stage) return;
+    e.stopPropagation();
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     dragging.current = true;
     setActiveLayer(layer.id);
     const scale = draft.width / stage.getBoundingClientRect().width;
+    const box = getBox(layer);
+    const offL = box.x - layer.x;
+    const offCX = box.x + box.w / 2 - layer.x;
+    const offR = box.x + box.w - layer.x;
+    const offT = box.y - layer.y;
+    const offCY = box.y + box.h / 2 - layer.y;
+    const offB = box.y + box.h - layer.y;
+
+    const vTargets: number[] = [0, draft.width / 2, draft.width, 24, draft.width - 24];
+    const hTargets: number[] = [0, draft.height / 2, draft.height, 24, draft.height - 24];
+    for (const other of draft.layers) {
+      if (other.id === layer.id) continue;
+      const ob = getBox(other);
+      vTargets.push(ob.x, ob.x + ob.w / 2, ob.x + ob.w);
+      hTargets.push(ob.y, ob.y + ob.h / 2, ob.y + ob.h);
+    }
+
+    const snapAxis = (pos: number, offsets: number[], targets: number[], threshold: number) => {
+      let bestDist = threshold + 0.01;
+      let snapped = pos;
+      let guide: number | null = null;
+      for (const off of offsets) {
+        const edge = pos + off;
+        for (const tVal of targets) {
+          const dist = Math.abs(edge - tVal);
+          if (dist < bestDist) {
+            bestDist = dist;
+            snapped = tVal - off;
+            guide = tVal;
+          }
+        }
+      }
+      return { value: snapped, guide };
+    };
+
     const origin = { x: e.clientX, y: e.clientY, lx: layer.x, ly: layer.y };
     const move = (ev: PointerEvent) => {
-      editLayer(layer.id, { x: Math.round(origin.lx + (ev.clientX - origin.x) * scale), y: Math.round(origin.ly + (ev.clientY - origin.y) * scale) });
+      const dx = (ev.clientX - origin.x) * scale;
+      const dy = (ev.clientY - origin.y) * scale;
+      let nx = origin.lx + dx;
+      let ny = origin.ly + dy;
+      if (ev.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) ny = origin.ly;
+        else nx = origin.lx;
+      }
+      const activeV: number[] = [];
+      const activeH: number[] = [];
+      if (snapEnabled && !ev.altKey) {
+        const sx = snapAxis(nx, [offCX, offL, offR], vTargets, 8);
+        if (sx.guide !== null) { nx = sx.value; activeV.push(sx.guide); }
+        const sy = snapAxis(ny, [offCY, offT, offB], hTargets, 8);
+        if (sy.guide !== null) { ny = sy.value; activeH.push(sy.guide); }
+      }
+      const rx = Math.round(nx);
+      const ry = Math.round(ny);
+      setGuides({ v: activeV, h: activeH });
+      setHud(`${rx}, ${ry}`);
+      editLayer(layer.id, { x: rx, y: ry });
     };
-    const up = () => { dragging.current = false; window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+    const up = () => {
+      dragging.current = false;
+      setGuides({ v: [], h: [] });
+      setHud(null);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  // Direct canvas resize handles (corners & edges) for images, avatars, shapes, bars, and text layers.
+  type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+  function startResize(e: React.PointerEvent, layer: Layer, dir: ResizeDir) {
+    const stage = stageRef.current;
+    if (!stage) return;
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    dragging.current = true;
+    setActiveLayer(layer.id);
+    const scale = draft.width / stage.getBoundingClientRect().width;
+    const box = getBox(layer);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const hasE = dir.includes('e');
+    const hasW = dir.includes('w');
+    const hasS = dir.includes('s');
+    const hasN = dir.includes('n');
+    const signX = hasE ? 1 : hasW ? -1 : 0;
+    const signY = hasS ? 1 : hasN ? -1 : 0;
+    const isCorner = (hasE || hasW) && (hasN || hasS);
+
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) * scale;
+      const dy = (ev.clientY - startY) * scale;
+
+      if (layer.type === 'avatar') {
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx * signX : dy * signY;
+        const nextSize = Math.max(16, Math.min(1200, Math.round(layer.size + delta)));
+        const diff = nextSize - layer.size;
+        const nx = ev.altKey ? layer.x : Math.round(layer.x + (diff / 2) * signX);
+        const ny = ev.altKey ? layer.y : Math.round(layer.y + (diff / 2) * signY);
+        setHud(`${nextSize} × ${nextSize}`);
+        editLayer(layer.id, { size: nextSize, x: nx, y: ny });
+        return;
+      }
+
+      if (layer.type === 'text') {
+        if (isCorner) {
+          const ratioY = (box.h + dy * signY) / Math.max(16, box.h);
+          const ratioX = (box.w + dx * signX) / Math.max(24, box.w);
+          const ratio = Math.max(0.15, (ratioX + ratioY) / 2);
+          const nextSize = Math.max(8, Math.min(400, Math.round(layer.size * ratio)));
+          setHud(`${nextSize}px`);
+          editLayer(layer.id, { size: nextSize });
+        } else {
+          const baseW = layer.w > 0 ? layer.w : Math.round(box.w);
+          const minW = 40;
+          const maxW = Math.max(draft.width, 1600);
+          if (layer.align === 'center') {
+            const nextW = Math.max(minW, Math.min(maxW, Math.round(baseW + dx * signX * 2)));
+            setHud(`W: ${nextW}px`);
+            editLayer(layer.id, { w: nextW });
+          } else if (layer.align === 'left') {
+            const nextW = Math.max(minW, Math.min(maxW, Math.round(baseW + dx * signX)));
+            const nx = hasW ? Math.round(layer.x + (baseW - nextW)) : layer.x;
+            setHud(`W: ${nextW}px`);
+            editLayer(layer.id, { w: nextW, x: nx });
+          } else {
+            const nextW = Math.max(minW, Math.min(maxW, Math.round(baseW + dx * signX)));
+            const nx = hasE ? Math.round(layer.x + (nextW - baseW)) : layer.x;
+            setHud(`W: ${nextW}px`);
+            editLayer(layer.id, { w: nextW, x: nx });
+          }
+        }
+        return;
+      }
+
+      // Image, shape, or bar
+      const maxH = layer.type === 'bar' ? 500 : 4000;
+      const minH = layer.type === 'bar' ? 2 : 8;
+      let nw = hasE || hasW ? Math.max(8, Math.min(4000, layer.w + dx * signX)) : layer.w;
+      let nh = hasN || hasS ? Math.max(minH, Math.min(maxH, layer.h + dy * signY)) : layer.h;
+      const keepAspect = isCorner && (layer.type === 'image' ? !ev.shiftKey : ev.shiftKey);
+      if (keepAspect && layer.h > 0) {
+        const aspect = layer.w / layer.h;
+        if (Math.abs(dx) >= Math.abs(dy)) nh = Math.max(minH, Math.min(maxH, nw / aspect));
+        else nw = Math.max(8, Math.min(4000, nh * aspect));
+      }
+      const rw = Math.round(nw);
+      const rh = Math.round(nh);
+      const nx = ev.altKey ? layer.x : Math.round(layer.x + ((rw - layer.w) / 2) * signX);
+      const ny = ev.altKey ? layer.y : Math.round(layer.y + ((rh - layer.h) / 2) * signY);
+      setHud(`${rw} × ${rh}`);
+      editLayer(layer.id, { w: rw, h: rh, x: nx, y: ny });
+    };
+
+    const up = () => {
+      dragging.current = false;
+      setHud(null);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
@@ -573,7 +806,42 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                   <div className="ebr-preview-label">{t('Preview')}{previewBusy ? ' ...' : ''}</div>
                   <label className="ebr-check"><input type="checkbox" checked={exact} onChange={(e) => setExact(e.target.checked)} />{t('Exact preview, drawn by Petto')}</label>
                 </div>
-                <div className="crd-stage" ref={stageRef} style={{ aspectRatio: `${draft.width} / ${draft.height}`, ['--crd-ar' as string]: draft.width / draft.height }}>
+                {live && draft.mode === 'advanced' && (
+                  <div className="crd-canvas-tools" role="toolbar" aria-label={t('Canvas tools')}>
+                    <button type="button" className={`crd-tool-btn${showGrid ? ' active' : ''}`} onClick={() => setShowGrid((v) => !v)} title={t('Toggle alignment grid')}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18M15 3v18M3 9h18M3 15h18" /></svg>
+                      <span>{t('Grid')}</span>
+                    </button>
+                    <button type="button" className={`crd-tool-btn${snapEnabled ? ' active' : ''}`} onClick={() => setSnapEnabled((v) => !v)} title={t('Magnetic alignment guides (hold Alt to bypass)')}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M12 2v20M2 12h20" strokeDasharray="2 2" /><circle cx="12" cy="12" r="3" /></svg>
+                      <span>{t('Snap')}</span>
+                    </button>
+                    {activeLayer && (
+                      <span className="crd-tool-sep" aria-hidden="true" />
+                    )}
+                    {activeLayer && (
+                      <>
+                        <button type="button" className="crd-tool-btn" onClick={() => alignActive('x')} title={t('Center horizontally')}>
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M12 3v18" /><rect x="6" y="7" width="12" height="4" rx="1" /><rect x="8" y="13" width="8" height="4" rx="1" /></svg>
+                        </button>
+                        <button type="button" className="crd-tool-btn" onClick={() => alignActive('y')} title={t('Center vertically')}>
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M3 12h18" /><rect x="7" y="6" width="4" height="12" rx="1" /><rect x="13" y="8" width="4" height="8" rx="1" /></svg>
+                        </button>
+                        <button type="button" className="crd-tool-btn" onClick={() => alignActive('both')} title={t('Center on canvas')}>
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div
+                  className={`crd-stage${live && draft.mode === 'advanced' ? ' is-adv' : ''}`}
+                  ref={stageRef}
+                  style={{ aspectRatio: `${draft.width} / ${draft.height}`, ['--crd-ar' as string]: draft.width / draft.height }}
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === 'CANVAS') setActiveLayer(null);
+                  }}
+                >
                   {live ? <canvas ref={setCanvasEl} className={`crd-canvas${painted ? ' is-ready' : ''}`} width={draft.width} height={draft.height} /> : previewUrl ? <img src={previewUrl} alt="" draggable={false} /> : previewFailed ? null : <div className="crd-stage-empty">{t('Loading...')}</div>}
                   {live && !painted && <div className="crd-stage-shimmer" aria-hidden="true" />}
                   {live && loadingPicture && <div className="crd-stage-loading" role="status"><span className="crd-wheel" aria-hidden="true" />{t('Loading image...')}</div>}
@@ -583,28 +851,86 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void requestPreview(draft)}>{t('Try again')}</button>
                     </div>
                   )}
+                  {live && draft.mode === 'advanced' && showGrid && (
+                    <div className="crd-grid-overlay" aria-hidden="true">
+                      <span className="crd-grid-axis-x" />
+                      <span className="crd-grid-axis-y" />
+                    </div>
+                  )}
+                  {live && draft.mode === 'advanced' && guides.v.map((x, idx) => (
+                    <div key={`gv-${idx}`} className={`crd-guide-v${Math.abs(x - draft.width / 2) < 1 ? ' is-center' : ''}`} style={{ left: `${(x / draft.width) * 100}%` }} aria-hidden="true" />
+                  ))}
+                  {live && draft.mode === 'advanced' && guides.h.map((y, idx) => (
+                    <div key={`gh-${idx}`} className={`crd-guide-h${Math.abs(y - draft.height / 2) < 1 ? ' is-center' : ''}`} style={{ top: `${(y / draft.height) * 100}%` }} aria-hidden="true" />
+                  ))}
+                  {live && draft.mode === 'advanced' && hud && (
+                    <div className="crd-stage-hud" aria-hidden="true">{hud}</div>
+                  )}
                   {live && draft.mode === 'advanced' && draft.layers.map((l) => {
-                    const box = layerBox(l);
+                    const box = getBox(l);
+                    const isActive = l.id === activeLayer;
+                    const dirs: ResizeDir[] = l.type === 'avatar'
+                      ? ['nw', 'ne', 'se', 'sw']
+                      : l.type === 'text'
+                        ? ['nw', 'ne', 'e', 'se', 'sw', 'w']
+                        : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
                     return (
-                      <div key={l.id} className={`crd-handle${l.id === activeLayer ? ' active' : ''}`}
+                      <div key={l.id} className={`crd-handle${isActive ? ' active' : ''}`}
                         style={{ left: `${(box.x / draft.width) * 100}%`, top: `${(box.y / draft.height) * 100}%`, width: `${(box.w / draft.width) * 100}%`, height: `${(box.h / draft.height) * 100}%` }}
-                        onPointerDown={(e) => startDrag(e, l)} title={l.id} />
+                        onPointerDown={(e) => startDrag(e, l)} title={l.id}>
+                        {isActive && dirs.map((dir) => (
+                          <span
+                            key={dir}
+                            className={`crd-knob crd-knob-${dir}`}
+                            onPointerDown={(e) => startResize(e, l, dir)}
+                            onDoubleClick={l.type === 'text' && (dir === 'e' || dir === 'w') ? (e) => { e.stopPropagation(); editLayer(l.id, { w: 0 }); } : undefined}
+                            title={l.type === 'text' && (dir === 'e' || dir === 'w') ? t('Drag to resize width · Double-click for auto') : undefined}
+                          />
+                        ))}
+                      </div>
                     );
                   })}
                 </div>
                 <p className="ebr-preview-note">{t('The preview is drawn by Petto with your name and avatar. Variables fill in when the message is sent.')}</p>
               </div>
               <div className="crd-assets">
-                <div className="ebr-preview-label">{t('Uploaded pictures')} <span className="ebr-count">{overview.usage.assets}/{overview.limits.assets} · {storageMb}/{storageMax} MB</span></div>
+                <div className="crd-assets-head">
+                  <div className="ebr-preview-label">{t('Uploaded pictures')} <span className="ebr-count">{overview.usage.assets}/{overview.limits.assets} · {storageMb}/{storageMax} MB</span></div>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={uploading} onClick={() => assetUploadRef.current?.click()}>{uploading ? t('Uploading...') : t('Upload')}</button>
+                  <input ref={assetUploadRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden data-no-crop onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const cropper = (window as unknown as { dglCropImage?: (f: File, o?: object) => Promise<File | null> }).dglCropImage;
+                    const ready = cropper ? await cropper(file, { aspect: draft.width / draft.height, outputWidth: draft.width, outputHeight: draft.height }) : file;
+                    if (!ready) return;
+                    const src = await upload(ready);
+                    if (src) editBackground({ gradient: null, image: { src, fit: draft.background.image?.fit ?? 'cover', blur: draft.background.image?.blur ?? 0 } });
+                  }} />
+                </div>
                 {assets.length === 0 && <p className="ebr-empty-note">{t('No pictures uploaded yet. Use Upload next to any picture field.')}</p>}
                 <div className="crd-asset-grid">
-                  {assets.map((a) => (
-                    <div key={a.id} className="crd-asset">
-                      <img src={`/dash/guild/${guildId}/cards-api?asset=${a.id}`} alt={a.name} loading="lazy" />
-                      <span title={a.name}>{a.name}</span>
-                      <button type="button" className="ebr-del" onClick={() => removeAsset(a.id)} aria-label={t('Delete')}>×</button>
-                    </div>
-                  ))}
+                  {assets.map((a) => {
+                    const assetSrc = `asset:${a.id}`;
+                    const isActiveBg = draft.background.image?.src === assetSrc;
+                    const applyAsBg = () => editBackground({ gradient: null, image: { src: assetSrc, fit: draft.background.image?.fit ?? 'cover', blur: draft.background.image?.blur ?? 0 } });
+                    return (
+                      <div
+                        key={a.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isActiveBg}
+                        className={`crd-asset${isActiveBg ? ' active' : ''}`}
+                        onClick={applyAsBg}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); applyAsBg(); } }}
+                        title={a.name}
+                      >
+                        <img src={`/dash/guild/${guildId}/cards-api?asset=${a.id}`} alt={a.name} loading="lazy" />
+                        <span title={a.name}>{a.name}</span>
+                        <button type="button" className="ebr-del" onClick={(e) => { e.stopPropagation(); void removeAsset(a.id); }} aria-label={t('Delete')}>×</button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -618,7 +944,7 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                 </div>
                 <div className="crd-mode">
                   <button type="button" className={`ebr-tab${draft.mode === 'basic' ? ' active' : ''}`} onClick={() => { if (draft.mode === 'advanced') stash.current = draft.layers; edit({ mode: 'basic' }); }}>{t('Basic')}</button>
-                  <button type="button" className={`ebr-tab${draft.mode === 'advanced' ? ' active' : ''}`} onClick={() => { if (draft.mode !== 'advanced') void startAdvanced(); }}>{t('Advanced')} {!premium && <span className="crd-badge">Premium</span>}</button>
+                  <button type="button" className={`ebr-tab${draft.mode === 'advanced' ? ' active' : ''}`} onClick={() => { if (draft.mode !== 'advanced') startAdvanced(); }}>{t('Advanced')} {!premium && <span className="crd-badge">Premium</span>}</button>
                 </div>
               </div>
               {lockedNote && !premium && (
@@ -652,7 +978,7 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                 <label className="ebr-check"><input type="checkbox" checked={Boolean(draft.background.image)} onChange={(e) => editBackground({ image: e.target.checked ? { src: '', fit: 'cover', blur: 0 } : null })} />{t('Background picture')}</label>
                 {draft.background.image && (
                   <div className="crd-group">
-                    <SourceField value={draft.background.image.src} assets={assets} uploading={uploading} onUpload={upload} onChange={(src) => editBackground({ image: { ...draft.background.image!, src } })} />
+                    <SourceField value={draft.background.image.src} assets={assets} uploading={uploading} onUpload={upload} cropOpts={{ aspect: draft.width / draft.height, outputWidth: draft.width, outputHeight: draft.height }} onChange={(src) => editBackground({ image: { ...draft.background.image!, src } })} />
                     <div className="ebr-row-pair">
                       <Field label={t('Fit')}>
                         <select value={draft.background.image.fit} onChange={(e) => editBackground({ image: { ...draft.background.image!, fit: e.target.value as Fit } })}>
@@ -798,7 +1124,7 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                           <Field label={t('Color')}><Color value={layer.color} onChange={(color) => editLayer(layer.id, { color })} /></Field>
                           <Field label={t('Align')}>
                             <select value={layer.align} onChange={(e) => editLayer(layer.id, { align: e.target.value as 'left' | 'center' | 'right' })}>
-                              <option value="left">{t('Left')}</option><option value="center">{t('Center')}</option><option value="right">{t('Right')}</option>
+                              <option value="left">{t('Align left')}</option><option value="center">{t('Align center')}</option><option value="right">{t('Align right')}</option>
                             </select>
                           </Field>
                         </div>
@@ -809,7 +1135,7 @@ export default function CardsApp({ guildId, premiumUrl, initialSelected, userId,
                       </>)}
 
                       {layer.type === 'image' && (<>
-                        <SourceField value={layer.src} assets={assets} uploading={uploading} onUpload={upload} onChange={(src) => editLayer(layer.id, { src })} />
+                        <SourceField value={layer.src} assets={assets} uploading={uploading} onUpload={upload} cropOpts={{ aspect: layer.w / Math.max(1, layer.h), outputWidth: Math.min(1400, Math.max(layer.w, 512)), outputHeight: Math.min(1400, Math.max(layer.h, Math.round(512 / (layer.w / Math.max(1, layer.h))))) }} onChange={(src) => editLayer(layer.id, { src })} />
                         <div className="crd-grid3">
                           <Field label={t('Width')}><Num value={layer.w} min={4} max={4000} onChange={(w) => editLayer(layer.id, { w })} /></Field>
                           <Field label={t('Height')}><Num value={layer.h} min={4} max={4000} onChange={(h) => editLayer(layer.id, { h })} /></Field>
