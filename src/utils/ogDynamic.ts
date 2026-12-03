@@ -11,6 +11,67 @@ const esc = (text: unknown) => String(text ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
 
+/**
+ * Strips exotic decorative symbols/emojis/non-Latin scripts that bundled Latin TTF fonts
+ * lack glyphs for (avoiding tofu boxes on minimal Linux containers without system fonts).
+ */
+function cleanOgText(raw: unknown, fallback = ''): string {
+  const cleaned = String(raw ?? '')
+    .normalize('NFKC')
+    // Replace decorative bullet/dot variants with clean middot
+    .replace(/[•∙⋅◦●]/g, '·')
+    // Keep printable ASCII, Latin-1/Extended-A/B, common punctuation, dashes, middot, ellipsis
+    .replace(/[^\u0020-\u007E\u00A0-\u024F\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2026]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || fallback;
+}
+
+type FontFiles = { sansMed: string; sansBold: string; monoBold: string };
+
+function resolveFonts(pathMod: any, fsMod: any, publicDir: string): FontFiles | null {
+  const ogDir = pathMod.join(publicDir, 'fonts/og');
+  const sansMed = pathMod.join(ogDir, 'PlusJakartaSans-500.ttf');
+  const sansBold = pathMod.join(ogDir, 'PlusJakartaSans-700.ttf');
+  const monoBold = pathMod.join(ogDir, 'JetBrainsMono-700.ttf');
+  if (fsMod.existsSync(sansMed) && fsMod.existsSync(sansBold) && fsMod.existsSync(monoBold)) {
+    return { sansMed, sansBold, monoBold };
+  }
+  return null;
+}
+
+async function renderTextLayer(
+  sharp: any,
+  opts: {
+    text: string;
+    fontfile: string;
+    fontFamily: string;
+    sizePx: number;
+    color: string;
+    weight?: 'normal' | 'bold';
+    width?: number;
+    align?: 'left' | 'centre' | 'right';
+    letterSpacingPt?: number;
+  },
+): Promise<{ input: Buffer; width: number; height: number }> {
+  const safe = esc(opts.text);
+  const weightAttr = opts.weight === 'bold' ? ' weight="bold"' : '';
+  const lsAttr = opts.letterSpacingPt ? ` letter_spacing="${Math.round(opts.letterSpacingPt * 1024)}"` : '';
+  const markup = `<span foreground="${opts.color}"${weightAttr}${lsAttr}>${safe}</span>`;
+  // At dpi=72, 1pt == 1px in Pango so font size matches pixel layout directly.
+  const textOpts: Record<string, any> = {
+    text: markup,
+    font: `${opts.fontFamily} ${opts.sizePx}`,
+    fontfile: opts.fontfile,
+    rgba: true,
+    dpi: 72,
+    align: opts.align ?? 'left',
+  };
+  if (opts.width) textOpts.width = opts.width;
+  const { data, info } = await sharp({ text: textOpts }).png().toBuffer({ resolveWithObject: true });
+  return { input: data, width: info.width, height: info.height };
+}
+
 function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
   const words = String(text ?? '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
   if (!words.length) return [];
@@ -99,7 +160,9 @@ export async function renderLeaderboardOg(opts: {
   try {
   const tools = await loadNodeTools();
   if (!tools) return null;
-  const { sharp, path: pathMod, publicDir } = tools;
+  const { sharp, path: pathMod, fs: fsMod, publicDir } = tools;
+  const fonts = resolveFonts(pathMod, fsMod, publicDir);
+  if (!fonts) return null;
 
   const copy = {
     en: { pill: 'LEADERBOARD', sub: 'Top members · Messages, Voice & Levels live', stat1Label: 'RANKING', stat1Val: 'Top 100', stat2Label: 'ACTIVITY', stat2Val: 'Text · Voice · XP', membersLabel: 'MEMBERS' },
@@ -133,8 +196,8 @@ export async function renderLeaderboardOg(opts: {
   }
 
   const smallDuck = await whiteDuckPng(sharp, pathMod, publicDir, 38, 42);
-  const titleStr = opts.name.trim() || 'Discord Server';
-  const titleSize = titleStr.length > 26 ? 44 : titleStr.length > 18 ? 56 : 68;
+  const titleStr = cleanOgText(opts.name, 'Discord Server');
+  const titleSize = titleStr.length > 26 ? 40 : titleStr.length > 18 ? 50 : 60;
   const displayTitle = titleStr.length > 34 ? `${titleStr.slice(0, 32).trimEnd()}…` : titleStr;
   const initial = (titleStr[0] ?? 'S').toUpperCase();
 
@@ -143,42 +206,58 @@ export async function renderLeaderboardOg(opts: {
     ? new Intl.NumberFormat(opts.lang === 'en' ? 'en-US' : opts.lang).format(opts.memberCount)
     : copy.stat1Val;
 
-  // Brand lockup bottom-right: DUCK ICON FIRST (at x=914), THEN "Petto" (at x=964)
+  // Pure vector chrome (zero SVG <text> — all typography is rendered via bundled TTF fontfile)
   const svg = Buffer.from(`<svg width="${WIDTH}" height="${HEIGHT}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="ov" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#070d1a" stop-opacity="0.44"/>
         <stop offset="100%" stop-color="#060910" stop-opacity="0.88"/>
       </linearGradient>
-      <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
-        <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#030712" flood-opacity="0.72"/>
-      </filter>
     </defs>
     <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#ov)"/>
     <rect x="86" y="88" width="1028" height="454" rx="28" fill="rgba(16,20,30,0.68)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
     <rect x="148" y="164" width="150" height="150" rx="38" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
-    ${!iconBuf ? `<text x="223" y="264" text-anchor="middle" fill="#eaf0fc" font-family="Georgia, serif" font-size="72" font-weight="700">${esc(initial)}</text>` : ''}
     <rect x="334" y="168" width="184" height="34" rx="17" fill="rgba(110,231,161,0.16)" stroke="rgba(110,231,161,0.42)" stroke-width="1"/>
-    <text x="426" y="191" text-anchor="middle" fill="#6ee7a1" font-family="Consolas, monospace" font-size="14" font-weight="700">${esc(copy.pill)}</text>
-    <text x="334" y="274" fill="#ffffff" font-family="Georgia, serif" font-size="${titleSize}" font-weight="700" letter-spacing="-1.5" filter="url(#sh)">${esc(displayTitle)}</text>
-    <text x="334" y="324" fill="#c7d5ec" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="500">${esc(copy.sub)}</text>
     <line x1="148" y1="382" x2="1052" y2="382" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
     <rect x="148" y="416" width="188" height="58" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)"/>
-    <text x="172" y="440" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">${esc(stat1Label)}</text>
-    <text x="172" y="463" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">${esc(stat1Val)}</text>
-    <rect x="354" y="416" width="224" height="58" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)"/>
-    <text x="378" y="440" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">${esc(copy.stat2Label)}</text>
-    <text x="378" y="463" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">${esc(copy.stat2Val)}</text>
-    <text x="964" y="456" fill="#eef3fc" font-family="Georgia, serif" font-size="31" font-weight="700" letter-spacing="-0.6">Petto</text>
+    <rect x="354" y="416" width="240" height="58" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)"/>
   </svg>`);
 
+  const [pillTxt, titleTxt, subTxt, s1Lbl, s1Val, s2Lbl, s2Val, brandTxt, initTxt] = await Promise.all([
+    renderTextLayer(sharp, { text: copy.pill, fontfile: fonts.monoBold, fontFamily: 'JetBrains Mono', sizePx: 14, color: '#6ee7a1', weight: 'bold', letterSpacingPt: 1.2 }),
+    renderTextLayer(sharp, { text: displayTitle, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: titleSize, color: '#ffffff', weight: 'bold', width: 710 }),
+    renderTextLayer(sharp, { text: copy.sub, fontfile: fonts.sansMed, fontFamily: 'Plus Jakarta Sans', sizePx: 22, color: '#c7d5ec', width: 710 }),
+    renderTextLayer(sharp, { text: stat1Label, fontfile: fonts.monoBold, fontFamily: 'JetBrains Mono', sizePx: 11, color: '#94a3b8', weight: 'bold', letterSpacingPt: 1 }),
+    renderTextLayer(sharp, { text: stat1Val, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 18, color: '#ffffff', weight: 'bold' }),
+    renderTextLayer(sharp, { text: copy.stat2Label, fontfile: fonts.monoBold, fontFamily: 'JetBrains Mono', sizePx: 11, color: '#94a3b8', weight: 'bold', letterSpacingPt: 1 }),
+    renderTextLayer(sharp, { text: copy.stat2Val, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 18, color: '#ffffff', weight: 'bold' }),
+    renderTextLayer(sharp, { text: 'Petto', fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 30, color: '#eef3fc', weight: 'bold' }),
+    !iconBuf
+      ? renderTextLayer(sharp, { text: initial, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 64, color: '#eaf0fc', weight: 'bold' })
+      : Promise.resolve(null),
+  ]);
+
   const layers: any[] = [{ input: svg, top: 0, left: 0 }];
-  if (iconBuf) layers.push({ input: iconBuf, top: 170, left: 154 });
-  layers.push({ input: smallDuck, top: 423, left: 916 });
+  if (iconBuf) {
+    layers.push({ input: iconBuf, top: 170, left: 154 });
+  } else if (initTxt) {
+    layers.push({ input: initTxt.input, top: Math.round(164 + (150 - initTxt.height) / 2), left: Math.round(148 + (150 - initTxt.width) / 2) });
+  }
+  layers.push(
+    { input: pillTxt.input, top: Math.round(168 + (34 - pillTxt.height) / 2), left: Math.round(334 + (184 - pillTxt.width) / 2) },
+    { input: titleTxt.input, top: 218, left: 334 },
+    { input: subTxt.input, top: Math.min(320, 224 + titleTxt.height + 12), left: 334 },
+    { input: s1Lbl.input, top: 427, left: 170 },
+    { input: s1Val.input, top: 444, left: 170 },
+    { input: s2Lbl.input, top: 427, left: 376 },
+    { input: s2Val.input, top: 444, left: 376 },
+    { input: smallDuck, top: 423, left: 912 },
+    { input: brandTxt.input, top: Math.round(423 + (42 - brandTxt.height) / 2), left: 960 },
+  );
 
   return sharp(bg)
     .composite(layers)
-    .webp({ quality: 80, effort: 4, smartSubsample: true })
+    .webp({ quality: 82, effort: 4, smartSubsample: true })
     .toBuffer();
   } catch (err) {
     console.error('[ogDynamic] leaderboard render failed:', err);
@@ -197,6 +276,8 @@ export async function renderPartnerOg(opts: {
   const tools = await loadNodeTools();
   if (!tools) return null;
   const { sharp, path: pathMod, fs: fsMod, publicDir } = tools;
+  const fonts = resolveFonts(pathMod, fsMod, publicDir);
+  if (!fonts) return null;
 
   const badge = opts.isPrimary
     ? (opts.lang === 'es' ? 'PARTNER PRINCIPAL' : opts.lang === 'pt-BR' ? 'PARCEIRO PRINCIPAL' : 'PRIMARY PARTNER')
@@ -231,47 +312,62 @@ export async function renderPartnerOg(opts: {
   }
 
   const smallDuck = await whiteDuckPng(sharp, pathMod, publicDir, 38, 42);
-  const titleStr = opts.name.trim() || 'Partner';
-  const titleSize = titleStr.length > 24 ? 46 : titleStr.length > 16 ? 58 : 68;
+  const titleStr = cleanOgText(opts.name, 'Partner');
+  const titleSize = titleStr.length > 24 ? 42 : titleStr.length > 16 ? 52 : 60;
   const displayTitle = titleStr.length > 32 ? `${titleStr.slice(0, 30).trimEnd()}…` : titleStr;
   const initial = (titleStr[0] ?? 'P').toUpperCase();
-  const descLines = wrapLines(opts.description, 46, 3);
-  const descSvg = descLines.map((line, i) =>
-    `<text x="334" y="${324 + i * 32}" fill="#c7d5ec" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="500">${esc(line)}</text>`
-  ).join('');
-  const badgeW = Math.max(180, badge.length * 10 + 44);
+  const descLines = wrapLines(cleanOgText(opts.description, ''), 48, 3);
+  const badgeW = Math.max(196, badge.length * 10 + 48);
 
-  // Brand lockup bottom-right: DUCK ICON FIRST (at x=916), THEN "Petto" (at x=964)
   const svg = Buffer.from(`<svg width="${WIDTH}" height="${HEIGHT}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="ov" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#070d1a" stop-opacity="0.44"/>
         <stop offset="100%" stop-color="#060910" stop-opacity="0.88"/>
       </linearGradient>
-      <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
-        <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#030712" flood-opacity="0.72"/>
-      </filter>
     </defs>
     <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#ov)"/>
     <rect x="86" y="88" width="1028" height="454" rx="28" fill="rgba(16,20,30,0.68)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
     <rect x="148" y="164" width="150" height="150" rx="38" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
-    ${!logoBuf ? `<text x="223" y="264" text-anchor="middle" fill="#eaf0fc" font-family="Georgia, serif" font-size="72" font-weight="700">${esc(initial)}</text>` : ''}
     <rect x="334" y="168" width="${badgeW}" height="34" rx="17" fill="rgba(201,208,219,0.14)" stroke="rgba(201,208,219,0.38)" stroke-width="1"/>
-    <text x="${334 + Math.round(badgeW / 2)}" y="191" text-anchor="middle" fill="#dce4f2" font-family="Consolas, monospace" font-size="14" font-weight="700">${esc(badge)}</text>
-    <text x="334" y="274" fill="#ffffff" font-family="Georgia, serif" font-size="${titleSize}" font-weight="700" letter-spacing="-1.5" filter="url(#sh)">${esc(displayTitle)}</text>
-    ${descSvg}
     <line x1="148" y1="414" x2="1052" y2="414" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
-    <text x="148" y="468" fill="#94a3b8" font-family="Consolas, monospace" font-size="17" font-weight="600">petto.sbs/partners</text>
-    <text x="964" y="472" fill="#eef3fc" font-family="Georgia, serif" font-size="31" font-weight="700" letter-spacing="-0.6">Petto</text>
   </svg>`);
 
+  const [badgeTxt, titleTxt, descTxt, urlTxt, brandTxt, initTxt] = await Promise.all([
+    renderTextLayer(sharp, { text: badge, fontfile: fonts.monoBold, fontFamily: 'JetBrains Mono', sizePx: 14, color: '#dce4f2', weight: 'bold', letterSpacingPt: 1.2 }),
+    renderTextLayer(sharp, { text: displayTitle, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: titleSize, color: '#ffffff', weight: 'bold', width: 710 }),
+    descLines.length
+      ? renderTextLayer(sharp, { text: descLines.join('\n'), fontfile: fonts.sansMed, fontFamily: 'Plus Jakarta Sans', sizePx: 21, color: '#c7d5ec', width: 710 })
+      : Promise.resolve(null),
+    renderTextLayer(sharp, { text: 'petto.sbs/partners', fontfile: fonts.monoBold, fontFamily: 'JetBrains Mono', sizePx: 16, color: '#94a3b8', weight: 'bold' }),
+    renderTextLayer(sharp, { text: 'Petto', fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 30, color: '#eef3fc', weight: 'bold' }),
+    !logoBuf
+      ? renderTextLayer(sharp, { text: initial, fontfile: fonts.sansBold, fontFamily: 'Plus Jakarta Sans', sizePx: 64, color: '#eaf0fc', weight: 'bold' })
+      : Promise.resolve(null),
+  ]);
+
   const layers: any[] = [{ input: svg, top: 0, left: 0 }];
-  if (logoBuf) layers.push({ input: logoBuf, top: 175, left: 159 });
-  layers.push({ input: smallDuck, top: 439, left: 916 });
+  if (logoBuf) {
+    layers.push({ input: logoBuf, top: 175, left: 159 });
+  } else if (initTxt) {
+    layers.push({ input: initTxt.input, top: Math.round(164 + (150 - initTxt.height) / 2), left: Math.round(148 + (150 - initTxt.width) / 2) });
+  }
+  layers.push(
+    { input: badgeTxt.input, top: Math.round(168 + (34 - badgeTxt.height) / 2), left: Math.round(334 + (badgeW - badgeTxt.width) / 2) },
+    { input: titleTxt.input, top: 216, left: 334 },
+  );
+  if (descTxt) {
+    layers.push({ input: descTxt.input, top: Math.min(310, 222 + titleTxt.height + 10), left: 334 });
+  }
+  layers.push(
+    { input: urlTxt.input, top: 451, left: 148 },
+    { input: smallDuck, top: 439, left: 912 },
+    { input: brandTxt.input, top: Math.round(439 + (42 - brandTxt.height) / 2), left: 960 },
+  );
 
   return sharp(bg)
     .composite(layers)
-    .webp({ quality: 80, effort: 4, smartSubsample: true })
+    .webp({ quality: 82, effort: 4, smartSubsample: true })
     .toBuffer();
   } catch (err) {
     console.error('[ogDynamic] partner render failed:', err);
