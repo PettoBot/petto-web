@@ -202,8 +202,8 @@ function bindColorPickers(root) {
       if (Math.abs(landed.left - left) > 1) panel.style.left = (left - (landed.left - left)) + 'px';
       if (Math.abs(landed.top - top) > 1) panel.style.top = (top - (landed.top - top)) + 'px';
     }
-    // The panel moves to the body while open: inside the form, a transformed or stacked ancestor would shift it and let fields paint over it.
-    function openPanel() { if (panel.parentNode !== document.body) document.body.appendChild(panel); panel.hidden = false; wrap.classList.add('open'); drawSV(); drawHue(); positionThumbs(); positionPanel(); }
+    // A modal dialog is in the top layer: a panel appended to body would be hidden behind it.
+    function openPanel() { var host = wrap.closest('dialog[open]') || document.body; if (panel.parentNode !== host) host.appendChild(panel); panel.hidden = false; wrap.classList.add('open'); drawSV(); drawHue(); positionThumbs(); positionPanel(); }
     function closePanel() { panel.hidden = true; wrap.classList.remove('open'); if (wrap.isConnected && panel.parentNode !== wrap) wrap.appendChild(panel); }
 
     trigger.addEventListener('click', function (e) {
