@@ -1,0 +1,1 @@
+import"./hoisted.CR6RxVLW.js";document.querySelectorAll("[data-copy]").forEach(e=>{e.addEventListener("click",async()=>{const a=e.innerHTML;try{await navigator.clipboard.writeText(e.dataset.copy||"")}catch{return}e.textContent=e.dataset.done||"Copied",setTimeout(()=>{e.innerHTML=a},1400)})});

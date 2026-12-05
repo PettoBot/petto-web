@@ -1,0 +1,1 @@
+import"./hoisted.CR6RxVLW.js";import"./hoisted.tkV_XPL3.js";const t=location.hash;t.startsWith("#import=")?document.querySelectorAll("[data-imp-link]").forEach(e=>{e.href+=t}):document.querySelector("[data-imp-nomsg]")?.removeAttribute("hidden");
